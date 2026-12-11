@@ -8,9 +8,12 @@ import {
   fetchTelemetry,
   getStoredActiveSessionId,
   getStoredToken,
+  loginWithCredentials,
   loginWithToken,
   logoutSession,
+  registerAccount,
   renameSession,
+  saveProfile,
   setStoredActiveSessionId,
   setStoredToken,
   streamVyrkyrChat,
@@ -23,16 +26,19 @@ import { HistorySidebar } from "./components/HistorySidebar";
 import {
   AbortSquareIcon,
   ExecuteArrowIcon,
-  LockIcon,
   PanelIcon,
   PlusIcon,
   SidebarIcon,
+  UserIcon,
   VyrkyrHexMark,
 } from "./components/Icons";
 import { InspectorDock, type InspectorTab } from "./components/InspectorDock";
 import { MarkdownBody } from "./components/MarkdownBody";
 import { AssistantActions, UserActions } from "./components/MessageActions";
+import { OnboardingGate } from "./components/OnboardingGate";
+import { ProfileModal } from "./components/ProfileModal";
 import type {
+  AuthSessionState,
   ChatMode,
   ChatSessionSummary,
   ChatTurnItem,
@@ -72,17 +78,32 @@ function phaseDisplayText(phase: WorkerPhase): string {
   }
 }
 
+const EMPTY_AUTH: AuthSessionState = {
+  checked: false,
+  authenticated: false,
+  mode: "cookie",
+  role: null,
+  email: null,
+  googleAuthEnabled: false,
+  inviteRequired: false,
+  user: null,
+  apiKeys: { geminiConfigured: false, groqConfigured: false, cerebrasConfigured: false },
+  usage: { usedToday: 0, dailyLimit: 40 },
+};
+
+function makeFreshSessionId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `chat-${crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `chat-${Date.now()}`;
+}
+
 export function App() {
-  const [authState, setAuthState] = useState<{
-    checked: boolean;
-    authenticated: boolean;
-    mode: "cf-access" | "bearer" | "cookie" | "open";
-    email: string | null;
-  }>({ checked: false, authenticated: false, mode: "bearer", email: null });
+  const [authState, setAuthState] = useState<AuthSessionState>(EMPTY_AUTH);
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string>(() => getStoredActiveSessionId());
+  const [activeSessionId, setActiveSessionId] = useState<string>("");
   const [turns, setTurns] = useState<ChatTurnItem[]>([]);
   const [draft, setDraft] = useState("");
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
@@ -100,53 +121,74 @@ export function App() {
   const [screenWide, setScreenWide] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("screen");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const runningRef = useRef(false);
+  runningRef.current = running;
+  const selectedModelRef = useRef(selectedModel);
+  selectedModelRef.current = selectedModel;
+
+  const userId = authState.user?.id;
 
   const refreshSessions = useCallback(async () => {
     try {
       const list = await fetchSessions();
       setSessions(list);
+      return list;
     } catch {
-      // Ignore transient poll errors
+      return [];
     }
   }, []);
 
-  const loadConversation = useCallback(async (sessionId: string) => {
-    setStoredActiveSessionId(sessionId);
-    setActiveSessionId(sessionId);
-    setEditingUserId(null);
-    try {
-      const data = await fetchSessionMessages(sessionId);
-      setTurns(data.messages);
-    } catch {
-      setTurns([]);
-    }
-  }, []);
+  const loadConversation = useCallback(
+    async (sessionId: string) => {
+      setStoredActiveSessionId(sessionId, userId);
+      setActiveSessionId(sessionId);
+      setEditingUserId(null);
+      try {
+        const data = await fetchSessionMessages(sessionId);
+        setTurns(data.messages);
+      } catch {
+        setTurns([]);
+      }
+    },
+    [userId],
+  );
 
   useEffect(() => {
     checkSession(getStoredToken())
       .then((res) => setAuthState({ checked: true, ...res }))
-      .catch(() =>
-        setAuthState({ checked: true, authenticated: false, mode: "bearer", email: null }),
-      );
+      .catch(() => setAuthState({ ...EMPTY_AUTH, checked: true }));
   }, []);
 
   useEffect(() => {
     if (!authState.authenticated) return;
-    void refreshSessions();
-    void loadConversation(activeSessionId);
-    // Load initial session once on authentication
+    let cancelled = false;
+    void (async () => {
+      const list = await refreshSessions();
+      if (cancelled) return;
+      const stored = getStoredActiveSessionId(authState.user?.id);
+      const targetId =
+        stored || list[0]?.id || (authState.role === "operator" ? "cockpit-main" : makeFreshSessionId());
+      await loadConversation(targetId);
+    })();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authState.authenticated]);
+  }, [authState.authenticated, authState.user?.id]);
 
   useEffect(() => {
     if (!authState.authenticated) return;
     fetchTelemetry()
       .then((snap) => {
         setTelemetry(snap);
-        if (snap.omniroute.models.length > 0 && !snap.omniroute.models.includes(selectedModel)) {
+        if (
+          snap.omniroute.models.length > 0 &&
+          !snap.omniroute.models.includes(selectedModelRef.current)
+        ) {
           setSelectedModel(snap.omniroute.models[0]!);
         }
       })
@@ -154,12 +196,12 @@ export function App() {
 
     const unsub = subscribeTelemetryWs((snap) => {
       setTelemetry(snap);
-      if (!running) {
+      if (!runningRef.current) {
         setPhase(snap.stats.phase);
       }
     });
     return unsub;
-  }, [authState.authenticated, running, selectedModel]);
+  }, [authState.authenticated, authState.user?.id]);
 
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 899px)");
@@ -190,7 +232,43 @@ export function App() {
     threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [turns]);
 
-  const handleUnlock = async (token: string): Promise<boolean> => {
+  const handleSignIn = async (
+    email: string,
+    password: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await loginWithCredentials({ email, password });
+      if (res.ok) {
+        setStoredToken("");
+        const verified = await checkSession();
+        setAuthState({ checked: true, ...verified });
+      }
+      return res;
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  };
+
+  const handleSignUp = async (input: {
+    email: string;
+    password: string;
+    name?: string;
+    inviteCode?: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await registerAccount(input);
+      if (res.ok) {
+        setStoredToken("");
+        const verified = await checkSession();
+        setAuthState({ checked: true, ...verified });
+      }
+      return res;
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  };
+
+  const handleOperatorUnlock = async (token: string): Promise<boolean> => {
     try {
       const loginRes = await loginWithToken(token);
       if (loginRes.authenticated) {
@@ -205,11 +283,43 @@ export function App() {
     }
   };
 
-  const handleLock = async () => {
+  const handleProfileSave = async (payload: {
+    name?: string;
+    roleFocus?: string;
+    preferredLanguage?: string;
+    responseStyle?: string;
+    customInstructions?: string;
+    onboarded?: boolean;
+    apiKeys?: {
+      geminiApiKey?: string;
+      groqApiKey?: string;
+      cerebrasApiKey?: string;
+    };
+  }) => {
+    const updated = await saveProfile(payload);
+    setAuthState((prev) => ({
+      ...prev,
+      user: updated.user,
+      apiKeys: updated.apiKeys ?? prev.apiKeys,
+      usage: updated.usage ?? prev.usage,
+    }));
+    fetchTelemetry()
+      .then((snap) => setTelemetry(snap))
+      .catch(() => {});
+  };
+
+  const handleSignOut = async () => {
     await logoutSession();
+    setProfileOpen(false);
     setTurns([]);
     setSessions([]);
-    setAuthState({ checked: true, authenticated: false, mode: "bearer", email: null });
+    setActiveSessionId("");
+    setAuthState((prev) => ({
+      ...EMPTY_AUTH,
+      checked: true,
+      googleAuthEnabled: prev.googleAuthEnabled,
+      inviteRequired: prev.inviteRequired,
+    }));
   };
 
   const handleNewChat = async () => {
@@ -222,12 +332,12 @@ export function App() {
       setSessions((prev) => [created, ...prev]);
       setTurns([]);
       setEditingUserId(null);
-      setStoredActiveSessionId(created.id);
+      setStoredActiveSessionId(created.id, userId);
       setActiveSessionId(created.id);
     } catch {
-      const fallbackId = `chat-${Date.now()}`;
+      const fallbackId = makeFreshSessionId();
       setTurns([]);
-      setStoredActiveSessionId(fallbackId);
+      setStoredActiveSessionId(fallbackId, userId);
       setActiveSessionId(fallbackId);
     }
   };
@@ -258,9 +368,10 @@ export function App() {
       if (remaining[0]) {
         void loadConversation(remaining[0].id);
       } else {
+        const nextEmpty = authState.role === "operator" ? "cockpit-main" : makeFreshSessionId();
         setTurns([]);
-        setStoredActiveSessionId("cockpit-main");
-        setActiveSessionId("cockpit-main");
+        setStoredActiveSessionId(nextEmpty, userId);
+        setActiveSessionId(nextEmpty);
       }
     }
   };
@@ -279,7 +390,8 @@ export function App() {
     const baseTurns = opts?.baseTurns ?? turns;
     let currentUserId = `u_${Date.now()}`;
     let currentAssistantId = `a_${Date.now()}`;
-    const targetSessionId = activeSessionId || "cockpit-main";
+    const targetSessionId =
+      activeSessionId || (authState.role === "operator" ? "cockpit-main" : makeFreshSessionId());
 
     setDraft("");
     setEditingUserId(null);
@@ -417,6 +529,9 @@ export function App() {
       setPhase((prev) => (prev === "TAKEOVER_REQUIRED" || prev === "ERROR" ? prev : "IDLE"));
       void refreshSessions();
       fetchTelemetry().then(setTelemetry).catch(() => {});
+      checkSession(getStoredToken())
+        .then((res) => setAuthState({ checked: true, ...res }))
+        .catch(() => {});
     }
   };
 
@@ -473,7 +588,25 @@ export function App() {
   }
 
   if (!authState.authenticated) {
-    return <AuthGate onUnlock={handleUnlock} />;
+    return (
+      <AuthGate
+        googleAuthEnabled={authState.googleAuthEnabled}
+        inviteRequired={authState.inviteRequired}
+        onSignIn={handleSignIn}
+        onSignUp={handleSignUp}
+        onOperatorUnlock={handleOperatorUnlock}
+      />
+    );
+  }
+
+  if (authState.user && !authState.user.onboarded) {
+    return (
+      <OnboardingGate
+        user={authState.user}
+        onComplete={(payload) => handleProfileSave(payload)}
+        onSignOut={handleSignOut}
+      />
+    );
   }
 
   const modelOptions =
@@ -597,14 +730,17 @@ export function App() {
             <span className="drawer-label">Workspace</span>
           </button>
 
-          {(authState.mode === "bearer" || authState.mode === "cookie") && (
+          {authState.mode !== "open" && (
             <button
               type="button"
               className="ghost-btn"
-              onClick={() => void handleLock()}
-              aria-label="Lock"
+              onClick={() => setProfileOpen(true)}
+              aria-label="Account profile"
             >
-              <LockIcon />
+              <UserIcon />
+              <span className="drawer-label">
+                {authState.user?.name || "Account"}
+              </span>
             </button>
           )}
         </div>
@@ -625,6 +761,10 @@ export function App() {
             onRenameSession={handleRenameSession}
             onDeleteSession={handleDeleteSession}
             activeProvidersCount={activeProvidersCount}
+            user={authState.user}
+            role={authState.role}
+            usage={authState.usage}
+            onOpenProfile={() => setProfileOpen(true)}
           />
         )}
 
@@ -635,7 +775,11 @@ export function App() {
                 <div className="empty-core">
                   <HexInfinityCanvas phase={phase} />
                 </div>
-                <h2 className="empty-heading">What needs doing?</h2>
+                <h2 className="empty-heading">
+                  {authState.role === "user" && authState.user?.name
+                    ? `What needs doing, ${authState.user.name}?`
+                    : "What needs doing?"}
+                </h2>
                 {composerElement}
                 <div className="starter-row">
                   {STARTER_TASKS.map((task) => (
@@ -810,6 +954,19 @@ export function App() {
         }}
         onSwitchMode={setMode}
       />
+
+      {authState.user && (
+        <ProfileModal
+          open={profileOpen}
+          role={authState.role}
+          user={authState.user}
+          apiKeys={authState.apiKeys}
+          usage={authState.usage}
+          onClose={() => setProfileOpen(false)}
+          onSave={handleProfileSave}
+          onSignOut={handleSignOut}
+        />
+      )}
     </div>
   );
 }

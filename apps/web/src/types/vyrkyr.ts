@@ -6,6 +6,41 @@ export type WorkerPhase =
   | "TAKEOVER_REQUIRED"
   | "ERROR";
 
+export interface UserProfile {
+  id: string;
+  email: string;
+  name: string;
+  roleFocus: string;
+  preferredLanguage: string;
+  responseStyle: string;
+  customInstructions: string;
+  onboarded: boolean;
+}
+
+export interface ApiKeyStatus {
+  geminiConfigured: boolean;
+  groqConfigured: boolean;
+  cerebrasConfigured: boolean;
+}
+
+export interface UsageQuota {
+  usedToday: number;
+  dailyLimit: number;
+}
+
+export interface AuthSessionState {
+  checked: boolean;
+  authenticated: boolean;
+  mode: "cf-access" | "bearer" | "cookie" | "open";
+  role: "user" | "operator" | null;
+  email: string | null;
+  googleAuthEnabled: boolean;
+  inviteRequired: boolean;
+  user: UserProfile | null;
+  apiKeys: ApiKeyStatus;
+  usage: UsageQuota;
+}
+
 export type ChatMode = "auto" | "openclaw" | "omniroute" | "direct";
 
 export interface ModelOption {

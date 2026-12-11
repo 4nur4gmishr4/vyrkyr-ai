@@ -214,10 +214,25 @@ try {
     }
   });
 
-  // 1. AuthGate + HttpOnly cookie persistence across refresh
+  // 0. New user signup -> Onboarding -> Personalized Workspace -> Sign out
   await page.goto(`http://127.0.0.1:${uiPort}`, { waitUntil: "networkidle" });
+  await page.getByRole("tab", { name: "Create account" }).click();
+  await page.getByLabel("Email address").fill("tester@example.com");
+  await page.getByLabel("Password").fill("tester-password-99");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await page.getByRole("heading", { name: "Welcome to Vyrkyr" }).waitFor();
+  await page.getByLabel("What should Vyrkyr call you?").fill("Anurag");
+  await page.getByRole("button", { name: "Coding" }).click();
+  await page.getByRole("button", { name: "Start workspace" }).click();
+  await page.getByRole("heading", { name: "What needs doing, Anurag?" }).waitFor();
+  await page.getByRole("button", { name: "Account profile", exact: true }).click();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("tab", { name: "Sign in" }).waitFor();
+
+  // 1. Operator AuthGate + HttpOnly cookie persistence across refresh
+  await page.getByRole("button", { name: "Operator token sign in" }).click();
   await page.locator("#vyrkyr-token-input").fill("e2e-test-token-77");
-  await page.getByRole("button", { name: /Continue/i }).click();
+  await page.getByRole("button", { name: /Unlock with token/i }).click();
   await page.getByRole("heading", { name: "What needs doing?" }).waitFor();
 
   // Confirm HttpOnly cookie keeps user logged in across page reload + unified favicon & canvas click-drag

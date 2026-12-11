@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
-import type { ChatSessionSummary } from "../types/vyrkyr";
-import { CheckIcon, PencilIcon, PlusIcon, TrashIcon } from "./Icons";
+import type { ChatSessionSummary, UsageQuota, UserProfile } from "../types/vyrkyr";
+import { CheckIcon, PencilIcon, PlusIcon, TrashIcon, UserIcon } from "./Icons";
 
 interface HistorySidebarProps {
   sessions: ChatSessionSummary[];
@@ -10,6 +10,10 @@ interface HistorySidebarProps {
   onRenameSession: (id: string, title: string) => Promise<void>;
   onDeleteSession: (id: string) => Promise<void>;
   activeProvidersCount: number;
+  user: UserProfile | null;
+  role: "user" | "operator" | null;
+  usage: UsageQuota;
+  onOpenProfile: () => void;
 }
 
 function formatShortTime(iso: string): string {
@@ -32,6 +36,10 @@ export function HistorySidebar({
   onRenameSession,
   onDeleteSession,
   activeProvidersCount,
+  user,
+  role,
+  usage,
+  onOpenProfile,
 }: HistorySidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -131,12 +139,30 @@ export function HistorySidebar({
       </div>
 
       <div className="sidebar-foot">
-        <span className="status-dot-static" data-ok={activeProvidersCount > 0 ? "true" : "false"} />
-        <span>
-          {activeProvidersCount > 0
-            ? `${activeProvidersCount} AI ${activeProvidersCount === 1 ? "route" : "routes"} ready`
-            : "Checking providers"}
-        </span>
+        <button
+          type="button"
+          className="sidebar-account-btn"
+          onClick={onOpenProfile}
+          aria-label="Account profile and API keys"
+        >
+          <span className="sidebar-account-main">
+            <UserIcon />
+            <span className="sidebar-account-name">
+              {user?.name || user?.email || "Account"}
+            </span>
+          </span>
+          <span className="sidebar-account-meta">
+            <span
+              className="status-dot-static"
+              data-ok={activeProvidersCount > 0 ? "true" : "false"}
+            />
+            <span>
+              {role === "user"
+                ? `${usage.usedToday}/${usage.dailyLimit}`
+                : `${activeProvidersCount} routes`}
+            </span>
+          </span>
+        </button>
       </div>
     </aside>
   );

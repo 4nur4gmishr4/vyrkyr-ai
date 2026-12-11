@@ -1,4 +1,6 @@
 import type {
+  ApiKeyStatus,
+  AuthSessionState,
   ChatMode,
   ChatSessionSummary,
   ChatTurnItem,
@@ -7,6 +9,8 @@ import type {
   ScreenState,
   StreamEvent,
   TelemetrySnapshot,
+  UsageQuota,
+  UserProfile,
   WorkspaceEntry,
 } from "../types/vyrkyr";
 
@@ -30,17 +34,26 @@ export function setStoredToken(token: string): void {
   }
 }
 
-export function getStoredActiveSessionId(): string {
+function sessionStorageKey(userId?: string): string {
+  return userId && userId !== "operator"
+    ? `${ACTIVE_SESSION_STORAGE_KEY}:${userId}`
+    : ACTIVE_SESSION_STORAGE_KEY;
+}
+
+export function getStoredActiveSessionId(userId?: string): string {
   try {
-    return localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY) || "cockpit-main";
+    return (
+      localStorage.getItem(sessionStorageKey(userId)) ||
+      (userId && userId !== "operator" ? "" : "cockpit-main")
+    );
   } catch {
-    return "cockpit-main";
+    return userId && userId !== "operator" ? "" : "cockpit-main";
   }
 }
 
-export function setStoredActiveSessionId(sessionId: string): void {
+export function setStoredActiveSessionId(sessionId: string, userId?: string): void {
   try {
-    localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, sessionId);
+    localStorage.setItem(sessionStorageKey(userId), sessionId);
   } catch {
     // Ignore storage restriction
   }
@@ -51,17 +64,62 @@ function authHeaders(token?: string): Record<string, string> {
   return active ? { Authorization: `Bearer ${active}` } : {};
 }
 
-export async function checkSession(token?: string): Promise<{
-  authenticated: boolean;
-  mode: "cf-access" | "bearer" | "cookie" | "open";
-  email: string | null;
-}> {
+export async function checkSession(
+  token?: string,
+): Promise<Omit<AuthSessionState, "checked">> {
   const res = await fetch("/api/auth/session", {
     headers: authHeaders(token),
     credentials: "include",
   });
   if (!res.ok) throw new Error(`Auth check failed (${res.status})`);
-  return res.json();
+  const data = (await res.json()) as Partial<Omit<AuthSessionState, "checked">>;
+  return {
+    authenticated: Boolean(data.authenticated),
+    mode: data.mode ?? "cookie",
+    role: data.role ?? null,
+    email: data.email ?? null,
+    googleAuthEnabled: Boolean(data.googleAuthEnabled),
+    inviteRequired: Boolean(data.inviteRequired),
+    user: data.user ?? null,
+    apiKeys: data.apiKeys ?? {
+      geminiConfigured: false,
+      groqConfigured: false,
+      cerebrasConfigured: false,
+    },
+    usage: data.usage ?? { usedToday: 0, dailyLimit: 40 },
+  };
+}
+
+export async function registerAccount(input: {
+  email: string;
+  password: string;
+  name?: string;
+  inviteCode?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetch("/api/auth/register", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(input),
+  });
+  if (res.ok) return { ok: true };
+  const errData = (await res.json().catch(() => ({}))) as { error?: string };
+  return { ok: false, error: errData.error || `Signup failed (${res.status})` };
+}
+
+export async function loginWithCredentials(input: {
+  email: string;
+  password: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetch("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(input),
+  });
+  if (res.ok) return { ok: true };
+  const errData = (await res.json().catch(() => ({}))) as { error?: string };
+  return { ok: false, error: errData.error || `Sign-in failed (${res.status})` };
 }
 
 export async function loginWithToken(token: string): Promise<{
@@ -78,6 +136,36 @@ export async function loginWithToken(token: string): Promise<{
     return { authenticated: false, mode: "bearer" };
   }
   if (!res.ok) throw new Error(`Sign-in failed (${res.status})`);
+  return res.json();
+}
+
+export async function saveProfile(payload: {
+  name?: string;
+  roleFocus?: string;
+  preferredLanguage?: string;
+  responseStyle?: string;
+  customInstructions?: string;
+  onboarded?: boolean;
+  apiKeys?: {
+    geminiApiKey?: string;
+    groqApiKey?: string;
+    cerebrasApiKey?: string;
+  };
+}): Promise<{
+  user: UserProfile;
+  apiKeys?: ApiKeyStatus;
+  usage?: UsageQuota;
+}> {
+  const res = await fetch("/api/profile", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", ...authHeaders() },
+    credentials: "include",
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const errData = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errData.error || `Save profile failed (${res.status})`);
+  }
   return res.json();
 }
 
