@@ -39,6 +39,14 @@ export function listConfiguredDirectProviders(config: AppConfig): DirectProvider
           id: "direct/cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
           label: "Llama 3.3 70B (Cloudflare)",
         },
+        {
+          id: "direct/cloudflare/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+          label: "DeepSeek V4.1 Flash (Cloudflare)",
+        },
+        {
+          id: "direct/cloudflare/@cf/qwen/qwen3.8-27b",
+          label: "Qwen 3.8 27B (Cloudflare)",
+        },
       ],
     },
     {

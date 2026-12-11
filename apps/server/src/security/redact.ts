@@ -1,6 +1,9 @@
 const SECRET_PATTERNS: RegExp[] = [
   /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
   /\b(sk-[A-Za-z0-9_-]{8,})/g,
+  /\b(cfat_[A-Za-z0-9_-]{12,})/g,
+  /\b(gsk_[A-Za-z0-9_-]{12,})/g,
+  /\b(vyr-[A-Za-z0-9_-]{12,})/g,
   /\b(omni-[A-Za-z0-9_-]{8,})/g,
   /\b(AIza[0-9A-Za-z_-]{16,})/g,
   /\b(enc:v\d+:[A-Za-z0-9+/=:_-]{8,})/g,

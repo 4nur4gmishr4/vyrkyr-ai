@@ -13,7 +13,7 @@ Running Vyrkyr 24x7 requires an always-on host (cloud VPS or home server) and yo
 
 ### Option A: Cloud-Init (automatic first boot)
 
-When creating an Ubuntu 24.04 (`arm64` or `amd64`) VM, set `VYRKYR_REPO_URL` (replacing `OWNER` in [cloud-init.yaml](../infra/cloud-init.yaml)) and paste the file into User Data. It installs Docker and Tailscale, creates a 4 GB swapfile, enables UFW (`22/tcp` and `tailscale0` only), initializes `.env`, and starts the stack in `/opt/vyrkyr-ai`.
+When creating an Ubuntu 24.04 (`arm64` or `amd64`) VM, paste [cloud-init.yaml](../infra/cloud-init.yaml) into User Data (override `VYRKYR_REPO_URL` only if using a fork). It installs Docker and Tailscale, creates a 4 GB swapfile, enables UFW (`22/tcp` and `tailscale0` only), initializes `.env`, and starts the stack in `/opt/vyrkyr-ai`.
 
 ### Option B: Manual setup
 

@@ -89,9 +89,30 @@ if (env.CF_ACCOUNT_ID && env.CF_API_TOKEN) {
         contextWindow: 128000,
         maxTokens: 8192,
       },
+      {
+        id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+        name: "DeepSeek V4.1 Flash (Cloudflare)",
+        reasoning: true,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128000,
+        maxTokens: 8192,
+      },
+      {
+        id: "@cf/qwen/qwen3.8-27b",
+        name: "Qwen 3.8 27B (Cloudflare)",
+        reasoning: true,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128000,
+        maxTokens: 8192,
+      },
     ],
   };
-  modelChain.push("cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+  modelChain.push(
+    "cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "cloudflare/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+  );
 }
 
 if (env.CEREBRAS_API_KEY) {

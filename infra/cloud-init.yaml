@@ -22,10 +22,6 @@ runcmd:
   - ufw allow in on tailscale0
   - ufw --force enable
   - |
-    REPO_URL="${VYRKYR_REPO_URL:-https://github.com/OWNER/vyrkyr-ai.git}"
-    if [[ "$REPO_URL" == *"/OWNER/"* ]]; then
-      echo "[cloud-init] Skipping clone: replace OWNER in VYRKYR_REPO_URL before unattended launch."
-      exit 0
-    fi
+    REPO_URL="${VYRKYR_REPO_URL:-https://github.com/4nur4gmishr4/vyrkyr-ai.git}"
     git clone "$REPO_URL" /opt/vyrkyr-ai
     cd /opt/vyrkyr-ai && ./scripts/init-env.sh && docker compose up -d --build

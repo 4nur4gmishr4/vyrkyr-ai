@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="apps/web/public/favicon.svg" width="56" height="56" alt="Vyrkyr logo" />
+</p>
+
 # Vyrkyr
 
 Vyrkyr (pronounced "Worker") is a self-hosted autonomous worker that executes shell, filesystem, and live browser tasks through a web workspace or Telegram.
@@ -20,7 +24,7 @@ Vyrkyr (pronounced "Worker") is a self-hosted autonomous worker that executes sh
 ## Quickstart
 
 ```bash
-git clone <repo-url> vyrkyr-ai
+git clone https://github.com/4nur4gmishr4/vyrkyr-ai.git
 cd vyrkyr-ai
 chmod +x install.sh scripts/*.sh
 ./install.sh
