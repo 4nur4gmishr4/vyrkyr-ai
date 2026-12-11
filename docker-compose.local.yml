@@ -1,0 +1,61 @@
+# Vyrkyr AI Local Host Mode:
+# - Uses your already-running OmniRoute on 127.0.0.1:20128
+# - Launches Vyrkyr Gateway (OpenClaw + Chromium + Xvfb)
+# - Serves Vyrkyr Cockpit UI & Hono Engine on http://127.0.0.1:3000
+services:
+  vyrkyr-gateway:
+    image: ghcr.io/openclaw/openclaw:latest-browser
+    container_name: vyrkyr-gateway-local
+    restart: unless-stopped
+    network_mode: host
+    shm_size: "2gb"
+    env_file:
+      - .env
+    environment:
+      - TZ=${TZ:-Asia/Kolkata}
+      - DISPLAY=:99
+      - XDG_SESSION_TYPE=x11
+      - OMNIROUTE_BASE_URL=http://127.0.0.1:20128/v1
+      - OMNIROUTE_API_KEY=${OMNIROUTE_API_KEY}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - OPENCLAW_GATEWAY_TOKEN=${OPENCLAW_GATEWAY_TOKEN}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - CEREBRAS_API_KEY=${CEREBRAS_API_KEY:-}
+      - NVIDIA_API_KEY=${NVIDIA_API_KEY:-}
+      - CF_ACCOUNT_ID=${CF_ACCOUNT_ID:-}
+      - CF_API_TOKEN=${CF_API_TOKEN:-}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-}
+    volumes:
+      - ./config:/home/node/.openclaw
+      - ./workspace:/home/node/.openclaw/workspace
+      - ./scripts/gateway-entrypoint.sh:/usr/local/bin/vyrkyr-gateway-init.sh:ro
+    entrypoint: ["/bin/bash", "/usr/local/bin/vyrkyr-gateway-init.sh"]
+
+  vyrkyr-cockpit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: vyrkyr-cockpit-local
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      - VYRKYR_UI_HOST=127.0.0.1
+      - VYRKYR_UI_PORT=3000
+      - OPENCLAW_URL=http://127.0.0.1:18789
+      - OMNIROUTE_URL=http://127.0.0.1:20128
+      - VNC_HOST=127.0.0.1
+      - VNC_PORT=5900
+      - BROWSER_CDP_URL=http://127.0.0.1:18800
+      - VYRKYR_WORKSPACE_DIR=/app/workspace
+      - VYRKYR_DATA_DIR=/app/data
+      - VYRKYR_CONFIG_FILE=/app/config/openclaw.json
+    volumes:
+      - ./workspace:/app/workspace:ro
+      - vyrkyr-cockpit-local-data:/app/data
+      - ./config/openclaw.json:/app/config/openclaw.json:ro
+
+volumes:
+  vyrkyr-cockpit-local-data:

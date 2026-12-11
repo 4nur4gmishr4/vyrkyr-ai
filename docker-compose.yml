@@ -1,0 +1,126 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: vyrkyr-redis
+    restart: unless-stopped
+    volumes:
+      - vyrkyr-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  omniroute:
+    image: cheaperinference/omniroute:latest
+    container_name: vyrkyr-omniroute
+    restart: unless-stopped
+    stop_grace_period: 40s
+    ports:
+      - "127.0.0.1:${PORT:-20128}:20128"
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - PORT=20128
+      - DATA_DIR=/app/data
+      - REDIS_URL=redis://redis:6379
+      - AUTH_COOKIE_SECURE=${AUTH_COOKIE_SECURE:-false}
+    volumes:
+      - vyrkyr-omniroute-data:/app/data
+      - ./logs/omniroute:/app/logs
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:20128/api/monitoring/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 25s
+
+  vyrkyr-gateway:
+    image: ghcr.io/openclaw/openclaw:latest-browser
+    container_name: vyrkyr-gateway
+    restart: unless-stopped
+    shm_size: "2gb"
+    ports:
+      - "127.0.0.1:${OPENCLAW_GATEWAY_PORT:-18789}:18789"
+    env_file:
+      - .env
+    environment:
+      - TZ=${TZ:-Asia/Kolkata}
+      - DISPLAY=:99
+      - XDG_SESSION_TYPE=x11
+      - OMNIROUTE_BASE_URL=${OMNIROUTE_BASE_URL:-http://omniroute:20128/v1}
+      - OMNIROUTE_API_KEY=${OMNIROUTE_API_KEY}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - OPENCLAW_GATEWAY_TOKEN=${OPENCLAW_GATEWAY_TOKEN}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - CEREBRAS_API_KEY=${CEREBRAS_API_KEY:-}
+      - NVIDIA_API_KEY=${NVIDIA_API_KEY:-}
+      - CF_ACCOUNT_ID=${CF_ACCOUNT_ID:-}
+      - CF_API_TOKEN=${CF_API_TOKEN:-}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-}
+      - EXPOSE_INTERNAL_CDP=18801
+    volumes:
+      - ./config:/home/node/.openclaw
+      - ./workspace:/home/node/.openclaw/workspace
+      - ./scripts/gateway-entrypoint.sh:/usr/local/bin/vyrkyr-gateway-init.sh:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - omniroute
+    entrypoint: ["/bin/bash", "/usr/local/bin/vyrkyr-gateway-init.sh"]
+
+  vyrkyr-cockpit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: vyrkyr-cockpit
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${VYRKYR_UI_PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      - VYRKYR_UI_HOST=0.0.0.0
+      - VYRKYR_UI_PORT=3000
+      - OPENCLAW_URL=http://vyrkyr-gateway:18789
+      - OMNIROUTE_URL=http://omniroute:20128
+      - VNC_HOST=vyrkyr-gateway
+      - VNC_PORT=5900
+      - BROWSER_CDP_URL=http://vyrkyr-gateway:18801
+      - VYRKYR_WORKSPACE_DIR=/app/workspace
+      - VYRKYR_DATA_DIR=/app/data
+      - VYRKYR_CONFIG_FILE=/app/config/openclaw.json
+    volumes:
+      - ./workspace:/app/workspace:ro
+      - ./config/openclaw.json:/app/config/openclaw.json:ro
+      - vyrkyr-cockpit-data:/app/data
+    depends_on:
+      - vyrkyr-gateway
+      - omniroute
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: vyrkyr-cloudflared
+    profiles: ["cloudflare"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - vyrkyr-cockpit
+
+volumes:
+  vyrkyr-omniroute-data:
+  vyrkyr-redis-data:
+  vyrkyr-cockpit-data:

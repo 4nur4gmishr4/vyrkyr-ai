@@ -1,0 +1,11 @@
+# Cloudflare Tunnel ingress config for zero-open-port Vyrkyr AI exposure.
+# Note: When using dashboard-managed tunnels with TUNNEL_TOKEN, configure this same
+# ingress rule inside Cloudflare Zero Trust -> Networks -> Tunnels -> Public Hostname.
+ingress:
+  - hostname: "${VYRKYR_PUBLIC_HOSTNAME}"
+    service: http://vyrkyr-cockpit:3000
+    originRequest:
+      noTLSVerify: false
+      http2Origin: true
+      connectTimeout: 10s
+  - service: http_status:404

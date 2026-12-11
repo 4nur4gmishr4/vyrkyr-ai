@@ -1,0 +1,31 @@
+#cloud-config
+# Paste into Oracle Cloud / Hetzner / DigitalOcean "User Data" on Ubuntu 24.04 (ARM64 or AMD64).
+# Replace <YOUR_GITHUB_ORG> with your fork/repository owner before launching the VM.
+
+package_update: true
+packages:
+  - ca-certificates
+  - curl
+  - git
+  - openssl
+  - python3
+  - ufw
+
+runcmd:
+  - fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  - echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  - curl -fsSL https://get.docker.com | sh
+  - curl -fsSL https://tailscale.com/install.sh | sh
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow 22/tcp
+  - ufw allow in on tailscale0
+  - ufw --force enable
+  - |
+    REPO_URL="${VYRKYR_REPO_URL:-https://github.com/OWNER/vyrkyr-ai.git}"
+    if [[ "$REPO_URL" == *"/OWNER/"* ]]; then
+      echo "[cloud-init] Skipping clone: replace OWNER in VYRKYR_REPO_URL before unattended launch."
+      exit 0
+    fi
+    git clone "$REPO_URL" /opt/vyrkyr-ai
+    cd /opt/vyrkyr-ai && ./scripts/init-env.sh && docker compose up -d --build
