@@ -1,0 +1,103 @@
+// Vyrkyr AI ("Worker") — Slimmed OpenClaw 2026.12.8 base configuration.
+// Runtime providers & optional Telegram channel are injected dynamically by scripts/gateway-entrypoint.sh.
+{
+  "gateway": {
+    "port": 18789,
+    "mode": "local",
+    "auth": {
+      "mode": "token",
+      "token": "${OPENCLAW_GATEWAY_TOKEN}",
+    },
+    "http": {
+      "endpoints": {
+        "chatCompletions": {
+          "enabled": true,
+        },
+      },
+    },
+  },
+
+  "models": {
+    "mode": "merge",
+    "providers": {
+      "omniroute": {
+        "baseUrl": "${OMNIROUTE_BASE_URL}",
+        "apiKey": "${OMNIROUTE_API_KEY}",
+        "api": "openai-completions",
+        "models": [
+          {
+            "id": "tokenrouter/deepseek/deepseek-v4.1-flash-1017-free",
+            "name": "DeepSeek V4.1 Flash Free (TokenRouter)",
+            "reasoning": true,
+            "input": ["text"],
+            "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+            "contextWindow": 128000,
+            "maxTokens": 8192,
+          },
+          {
+            "id": "free-stack",
+            "name": "OmniRoute Free Stack",
+            "reasoning": true,
+            "input": ["text"],
+            "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+            "contextWindow": 256000,
+            "maxTokens": 8192,
+          },
+          {
+            "id": "vision-agent",
+            "name": "OmniRoute Vision Agent",
+            "reasoning": false,
+            "input": ["text", "image"],
+            "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+            "contextWindow": 128000,
+            "maxTokens": 8192,
+          },
+        ],
+      },
+    },
+  },
+
+  "agents": {
+    "defaults": {
+      "workspace": "~/.openclaw/workspace",
+      "model": {
+        "primary": "omniroute/tokenrouter/deepseek/deepseek-v4.1-flash-1017-free",
+        "fallbacks": ["omniroute/free-stack"],
+      },
+    },
+  },
+
+  // Strict 10-tool subset cuts per-call prompt overhead from ~25K tokens to essential OS/browser actions
+  "tools": {
+    "allow": [
+      "exec",
+      "process",
+      "read",
+      "write",
+      "edit",
+      "browser",
+      "web_search",
+      "web_fetch",
+      "memory_search",
+      "memory_get",
+    ],
+  },
+
+  "browser": {
+    "enabled": true,
+    "headless": false,
+    "noSandbox": true,
+    "extensionRelay": {
+      "allowLegacyAuth": false,
+    },
+  },
+
+  "plugins": {
+    "allow": ["browser", "memory-core"],
+    "entries": {
+      "browser": {
+        "enabled": true,
+      },
+    },
+  },
+}
