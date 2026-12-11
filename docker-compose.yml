@@ -19,7 +19,8 @@ services:
     ports:
       - "127.0.0.1:${PORT:-20128}:20128"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       - NODE_ENV=production
       - PORT=20128
@@ -53,15 +54,16 @@ services:
     ports:
       - "127.0.0.1:${OPENCLAW_GATEWAY_PORT:-18789}:18789"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       - TZ=${TZ:-Asia/Kolkata}
       - DISPLAY=:99
       - XDG_SESSION_TYPE=x11
       - OMNIROUTE_BASE_URL=${OMNIROUTE_BASE_URL:-http://omniroute:20128/v1}
-      - OMNIROUTE_API_KEY=${OMNIROUTE_API_KEY}
-      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
-      - OPENCLAW_GATEWAY_TOKEN=${OPENCLAW_GATEWAY_TOKEN}
+      - OMNIROUTE_API_KEY=${OMNIROUTE_API_KEY:-}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - OPENCLAW_GATEWAY_TOKEN=${OPENCLAW_GATEWAY_TOKEN:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - CEREBRAS_API_KEY=${CEREBRAS_API_KEY:-}
@@ -89,7 +91,8 @@ services:
     ports:
       - "127.0.0.1:${VYRKYR_UI_PORT:-3000}:3000"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       - VYRKYR_UI_HOST=0.0.0.0
       - VYRKYR_UI_PORT=3000
@@ -116,7 +119,7 @@ services:
     restart: unless-stopped
     command: tunnel --no-autoupdate run
     environment:
-      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
     depends_on:
       - vyrkyr-cockpit
 
