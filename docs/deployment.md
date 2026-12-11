@@ -6,8 +6,27 @@ Running Vyrkyr 24x7 requires an always-on host (cloud VPS or home server) and yo
 
 | Option | Resources | Cost | Trade-offs |
 | :--- | :--- | :--- | :--- |
+| Cloudflare Workers + D1 + Workers AI (`apps/edge`) | Global Workers edge, D1 SQLite, free-tier Workers AI models (`*.workers.dev`) | Free tier | Always-on 24x7 chat & history without a custom domain; live Chromium/shell execution requires attaching an `ORIGIN_URL` tunnel |
 | Oracle Cloud Always Free (`VM.Standard.A1.Flex`) | 2 OCPUs (ARM64), 12 GB RAM, up to 200 GB storage | Free tier | Card verification required; datacenter IPs trigger more CAPTCHAs; instances under 20% CPU over 7 days may be reclaimed |
 | Dedicated Home Mini PC / Old Laptop + Tailscale | Local hardware | Hardware + power | Residential IP avoids most bot blocks; requires local power/network uptime |
+
+## Cloudflare Workers Edge (no custom domain required)
+
+`apps/edge` hosts the Vyrkyr cockpit globally on a free `*.workers.dev` subdomain backed by Cloudflare D1 and the native Workers AI binding (`env.AI`).
+
+```bash
+npm --prefix apps/web ci && npm --prefix apps/web run build
+cd apps/edge && npm ci
+
+# Create a D1 database, place its database_id in apps/edge/wrangler.jsonc, then migrate:
+npx wrangler d1 execute vyrkyr-db --remote --file=schema.sql
+
+# Set the cockpit password secret and deploy:
+npx wrangler secret put VYRKYR_UI_TOKEN
+npx wrangler deploy
+```
+
+To attach a local or VPS OpenClaw + Chromium backend to your deployed Worker, expose the cockpit privately through a Cloudflare Tunnel and set the Worker's origin bridge secrets (`ORIGIN_URL` and `ORIGIN_TOKEN`).
 
 ## Provisioning a VPS
 

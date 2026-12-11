@@ -41,7 +41,8 @@ Web / Telegram -> Vyrkyr Server (:3000) -> OpenClaw Gateway (:18789) -> Provider
 ```
 
 - [apps/server](apps/server): Hono + Node HTTP/WebSocket API, SQLite session store, signed `HttpOnly` cookie and Cloudflare Access auth, direct provider router, rate limiter, workspace jail, and CDP screen bridge.
-- [apps/web](apps/web): React + TypeScript web interface served directly by `apps/server`.
+- [apps/edge](apps/edge): Cloudflare Workers serverless backend with Workers Assets SPA hosting, Cloudflare D1 conversation persistence, Workers AI binding, and optional origin tunnel forwarding (`ORIGIN_URL`).
+- [apps/web](apps/web): React + TypeScript web interface bundled for both Node self-hosting and Cloudflare Workers Static Assets.
 - [config/openclaw.json](config/openclaw.json): Base OpenClaw runtime profile (10-tool allowlist and browser wiring; active providers and Telegram are rendered dynamically by [gateway-entrypoint.sh](scripts/gateway-entrypoint.sh)).
 - [workspace/](workspace): Strict agent instructions (`SOUL.md`, `AGENTS.md`, `TOOLS.md`, `IDENTITY.md`, `USER.md`).
 
