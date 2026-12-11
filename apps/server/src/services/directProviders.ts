@@ -40,8 +40,8 @@ export function listConfiguredDirectProviders(config: AppConfig): DirectProvider
           label: "Llama 3.3 70B (Cloudflare)",
         },
         {
-          id: "direct/cloudflare/@cf/deepseek-ai/deepseek-v4.1-flash-1017",
-          label: "DeepSeek V4.1 Flash (Cloudflare)",
+          id: "direct/cloudflare/@cf/qwen/qwen2.5-coder-32b-instruct",
+          label: "Qwen 2.5 Coder 32B (Cloudflare)",
         },
         {
           id: "direct/cloudflare/@cf/qwen/qwen3.8-27b",

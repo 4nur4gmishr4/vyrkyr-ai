@@ -67,7 +67,7 @@ export function formatModelLabel(id: string): string {
     "direct/groq/llama-3.3-70b-versatile": "Llama 3.3 70B (Groq)",
     "direct/groq/qwen/qwen3-32b": "Qwen 3 32B (Groq)",
     "direct/cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast": "Llama 3.3 70B (Cloudflare)",
-    "direct/cloudflare/@cf/deepseek-ai/deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash (Cloudflare)",
+    "direct/cloudflare/@cf/qwen/qwen2.5-coder-32b-instruct": "Qwen 2.5 Coder 32B (Cloudflare)",
     "direct/cloudflare/@cf/qwen/qwen3.8-27b": "Qwen 3.8 27B (Cloudflare)",
     "direct/nvidia/meta/llama-3.3-70b-instruct": "Llama 3.3 70B (NVIDIA)",
   };
