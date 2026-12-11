@@ -1,0 +1,17 @@
+node_modules
+**/node_modules
+.git
+.env
+data
+logs
+migration
+.impeccable
+apps/web/dist
+apps/server/dist
+config/*
+!config/openclaw.json
+workspace/.openclaw
+*.sqlite
+*.sqlite-*
+*.key
+*.pem
