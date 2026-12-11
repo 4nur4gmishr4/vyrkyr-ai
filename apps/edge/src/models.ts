@@ -60,7 +60,20 @@ const ALIAS_TO_CF_MODEL: Record<string, string> = {
   "free-summary": "@cf/meta/llama-4-scout-17b-16e-instruct",
 };
 
-export function listConfiguredEdgeProviders(env: RuntimeEnv): DirectProviderInfo[] {
+export interface EffectiveProviderKeys {
+  geminiApiKey?: string;
+  groqApiKey?: string;
+  cerebrasApiKey?: string;
+}
+
+export function listConfiguredEdgeProviders(
+  env: RuntimeEnv,
+  userKeys?: EffectiveProviderKeys,
+): DirectProviderInfo[] {
+  const geminiKey = userKeys?.geminiApiKey?.trim() || env.GEMINI_API_KEY?.trim();
+  const groqKey = userKeys?.groqApiKey?.trim() || env.GROQ_API_KEY?.trim();
+  const cerebrasKey = userKeys?.cerebrasApiKey?.trim() || env.CEREBRAS_API_KEY?.trim();
+
   return [
     {
       id: "cloudflare",
@@ -72,7 +85,7 @@ export function listConfiguredEdgeProviders(env: RuntimeEnv): DirectProviderInfo
     {
       id: "google",
       label: "Google Gemini",
-      configured: Boolean(env.GEMINI_API_KEY?.trim()),
+      configured: Boolean(geminiKey),
       defaultModelId: "direct/google/gemini-2.5-flash",
       models: [
         { id: "direct/google/gemini-2.5-flash", label: "Gemini 2.5 Flash (Direct)" },
@@ -82,7 +95,7 @@ export function listConfiguredEdgeProviders(env: RuntimeEnv): DirectProviderInfo
     {
       id: "groq",
       label: "Groq",
-      configured: Boolean(env.GROQ_API_KEY?.trim()),
+      configured: Boolean(groqKey),
       defaultModelId: "direct/groq/llama-3.3-70b-versatile",
       models: [
         { id: "direct/groq/llama-3.3-70b-versatile", label: "Llama 3.3 70B (Groq)" },
@@ -92,7 +105,7 @@ export function listConfiguredEdgeProviders(env: RuntimeEnv): DirectProviderInfo
     {
       id: "cerebras",
       label: "Cerebras",
-      configured: Boolean(env.CEREBRAS_API_KEY?.trim()),
+      configured: Boolean(cerebrasKey),
       defaultModelId: "direct/cerebras/llama-3.3-70b",
       models: [
         { id: "direct/cerebras/llama-3.3-70b", label: "Llama 3.3 70B (Cerebras)" },
@@ -102,24 +115,27 @@ export function listConfiguredEdgeProviders(env: RuntimeEnv): DirectProviderInfo
   ];
 }
 
-export function buildModelCatalog(env: RuntimeEnv): ModelOption[] {
+export function buildModelCatalog(
+  env: RuntimeEnv,
+  userKeys?: EffectiveProviderKeys,
+): ModelOption[] {
   const seen = new Set<string>();
   const out: ModelOption[] = [];
 
-  for (const opt of CLOUDFLARE_MODELS) {
-    if (!seen.has(opt.id)) {
-      seen.add(opt.id);
-      out.push(opt);
-    }
-  }
-
-  for (const p of listConfiguredEdgeProviders(env)) {
+  for (const p of listConfiguredEdgeProviders(env, userKeys)) {
     if (!p.configured || p.id === "cloudflare") continue;
     for (const opt of p.models) {
       if (!seen.has(opt.id)) {
         seen.add(opt.id);
         out.push(opt);
       }
+    }
+  }
+
+  for (const opt of CLOUDFLARE_MODELS) {
+    if (!seen.has(opt.id)) {
+      seen.add(opt.id);
+      out.push(opt);
     }
   }
 
@@ -130,8 +146,12 @@ export function resolveEdgeModel(
   requestedModel: string | undefined,
   mode: "auto" | "openclaw" | "omniroute" | "direct",
   env: RuntimeEnv,
+  userKeys?: EffectiveProviderKeys,
 ): ResolvedEdgeModel {
   const clean = requestedModel?.trim() || "auto/best-coding";
+  const geminiKey = userKeys?.geminiApiKey?.trim() || env.GEMINI_API_KEY?.trim();
+  const groqKey = userKeys?.groqApiKey?.trim() || env.GROQ_API_KEY?.trim();
+  const cerebrasKey = userKeys?.cerebrasApiKey?.trim() || env.CEREBRAS_API_KEY?.trim();
 
   if ((mode === "openclaw" || clean === "vision-agent") && env.ORIGIN_URL?.trim()) {
     return {
@@ -142,36 +162,36 @@ export function resolveEdgeModel(
     };
   }
 
-  if (clean.startsWith("direct/google/") && env.GEMINI_API_KEY?.trim()) {
+  if (clean.startsWith("direct/google/") && geminiKey) {
     return {
       displayId: clean,
       route: "direct",
       provider: "google",
       upstreamModel: clean.slice("direct/google/".length),
       endpointUrl: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-      apiKey: env.GEMINI_API_KEY.trim(),
+      apiKey: geminiKey,
     };
   }
 
-  if (clean.startsWith("direct/groq/") && env.GROQ_API_KEY?.trim()) {
+  if (clean.startsWith("direct/groq/") && groqKey) {
     return {
       displayId: clean,
       route: "direct",
       provider: "groq",
       upstreamModel: clean.slice("direct/groq/".length),
       endpointUrl: "https://api.groq.com/openai/v1/chat/completions",
-      apiKey: env.GROQ_API_KEY.trim(),
+      apiKey: groqKey,
     };
   }
 
-  if (clean.startsWith("direct/cerebras/") && env.CEREBRAS_API_KEY?.trim()) {
+  if (clean.startsWith("direct/cerebras/") && cerebrasKey) {
     return {
       displayId: clean,
       route: "direct",
       provider: "cerebras",
       upstreamModel: clean.slice("direct/cerebras/".length),
       endpointUrl: "https://api.cerebras.ai/v1/chat/completions",
-      apiKey: env.CEREBRAS_API_KEY.trim(),
+      apiKey: cerebrasKey,
     };
   }
 

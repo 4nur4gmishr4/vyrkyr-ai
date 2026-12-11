@@ -6,13 +6,140 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function validateLogin(raw: unknown): ValidationResult<{ token: string }> {
-  if (!isRecord(raw)) return { success: false, error: "Invalid login payload" };
-  const token = raw.token === undefined ? "" : typeof raw.token === "string" ? raw.token.trim() : null;
-  if (token === null || token.length > 512) {
-    return { success: false, error: "Invalid login payload" };
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function validateRegister(raw: unknown): ValidationResult<{
+  email: string;
+  password: string;
+  name?: string;
+  inviteCode?: string;
+}> {
+  if (!isRecord(raw)) return { success: false, error: "Invalid signup payload" };
+  if (typeof raw.email !== "string") return { success: false, error: "Email is required" };
+  const email = raw.email.trim().toLowerCase();
+  if (!EMAIL_RE.test(email) || email.length > 160) {
+    return { success: false, error: "Enter a valid email address" };
   }
-  return { success: true, data: { token } };
+  if (typeof raw.password !== "string" || raw.password.length < 8 || raw.password.length > 128) {
+    return { success: false, error: "Password must be 8-128 characters" };
+  }
+  let name: string | undefined;
+  if (raw.name !== undefined) {
+    if (typeof raw.name !== "string") return { success: false, error: "Invalid name" };
+    const clean = raw.name.trim();
+    if (clean.length > 80) return { success: false, error: "Name is too long" };
+    if (clean) name = clean;
+  }
+  let inviteCode: string | undefined;
+  if (raw.inviteCode !== undefined) {
+    if (typeof raw.inviteCode !== "string" || raw.inviteCode.length > 128) {
+      return { success: false, error: "Invalid invite code" };
+    }
+    const clean = raw.inviteCode.trim();
+    if (clean) inviteCode = clean;
+  }
+  return { success: true, data: { email, password: raw.password, name, inviteCode } };
+}
+
+export function validateLogin(
+  raw: unknown,
+): ValidationResult<{ token?: string; email?: string; password?: string }> {
+  if (!isRecord(raw)) return { success: false, error: "Invalid login payload" };
+  if (typeof raw.token === "string" && raw.token.trim().length > 0) {
+    const token = raw.token.trim();
+    if (token.length > 512) return { success: false, error: "Invalid access token" };
+    return { success: true, data: { token } };
+  }
+
+  if (typeof raw.email !== "string" || typeof raw.password !== "string") {
+    return { success: false, error: "Email and password are required" };
+  }
+  const email = raw.email.trim().toLowerCase();
+  if (!EMAIL_RE.test(email) || email.length > 160 || raw.password.length === 0 || raw.password.length > 128) {
+    return { success: false, error: "Invalid email or password" };
+  }
+  return { success: true, data: { email, password: raw.password } };
+}
+
+export function validateProfilePatch(raw: unknown): ValidationResult<{
+  name?: string;
+  roleFocus?: string;
+  preferredLanguage?: string;
+  responseStyle?: string;
+  customInstructions?: string;
+  onboarded?: boolean;
+  apiKeys?: {
+    geminiApiKey?: string;
+    groqApiKey?: string;
+    cerebrasApiKey?: string;
+  };
+}> {
+  if (!isRecord(raw)) return { success: false, error: "Invalid profile payload" };
+
+  const out: {
+    name?: string;
+    roleFocus?: string;
+    preferredLanguage?: string;
+    responseStyle?: string;
+    customInstructions?: string;
+    onboarded?: boolean;
+    apiKeys?: {
+      geminiApiKey?: string;
+      groqApiKey?: string;
+      cerebrasApiKey?: string;
+    };
+  } = {};
+
+  if (raw.name !== undefined) {
+    if (typeof raw.name !== "string") return { success: false, error: "Invalid name" };
+    const clean = raw.name.trim();
+    if (!clean || clean.length > 80) return { success: false, error: "Name must be 1-80 characters" };
+    out.name = clean;
+  }
+  if (raw.roleFocus !== undefined) {
+    if (typeof raw.roleFocus !== "string" || raw.roleFocus.trim().length > 40) {
+      return { success: false, error: "Invalid focus selection" };
+    }
+    out.roleFocus = raw.roleFocus.trim() || "general";
+  }
+  if (raw.preferredLanguage !== undefined) {
+    if (typeof raw.preferredLanguage !== "string" || raw.preferredLanguage.trim().length > 40) {
+      return { success: false, error: "Invalid language preference" };
+    }
+    out.preferredLanguage = raw.preferredLanguage.trim() || "English";
+  }
+  if (raw.responseStyle !== undefined) {
+    if (typeof raw.responseStyle !== "string" || raw.responseStyle.trim().length > 40) {
+      return { success: false, error: "Invalid response style" };
+    }
+    out.responseStyle = raw.responseStyle.trim() || "direct";
+  }
+  if (raw.customInstructions !== undefined) {
+    if (typeof raw.customInstructions !== "string" || raw.customInstructions.length > 1200) {
+      return { success: false, error: "Custom instructions must be under 1200 characters" };
+    }
+    out.customInstructions = raw.customInstructions.trim();
+  }
+  if (raw.onboarded !== undefined) {
+    if (typeof raw.onboarded !== "boolean") {
+      return { success: false, error: "Invalid onboarded flag" };
+    }
+    out.onboarded = raw.onboarded;
+  }
+  if (raw.apiKeys !== undefined) {
+    if (!isRecord(raw.apiKeys)) return { success: false, error: "Invalid API keys payload" };
+    out.apiKeys = {};
+    for (const field of ["geminiApiKey", "groqApiKey", "cerebrasApiKey"] as const) {
+      const val = raw.apiKeys[field];
+      if (val !== undefined) {
+        if (typeof val !== "string" || val.length > 256) {
+          return { success: false, error: `Invalid ${field}` };
+        }
+        out.apiKeys[field] = val.trim();
+      }
+    }
+  }
+  return { success: true, data: out };
 }
 
 export function validateSessionCreate(

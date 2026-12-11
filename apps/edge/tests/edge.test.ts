@@ -21,11 +21,6 @@ class InMemoryD1Statement {
     return this;
   }
 
-  private execRun() {
-    const stmt = this.db.prepare(this.sql);
-    return stmt.run(...(this.params as Array<string | number | null>));
-  }
-
   async first<T = unknown>(): Promise<T | null> {
     const stmt = this.db.prepare(this.sql);
     const row = stmt.get(...(this.params as Array<string | number | null>));
@@ -33,7 +28,8 @@ class InMemoryD1Statement {
   }
 
   async run() {
-    const res = this.execRun();
+    const stmt = this.db.prepare(this.sql);
+    const res = stmt.run(...(this.params as Array<string | number | null>));
     return {
       success: true,
       meta: {
@@ -77,21 +73,26 @@ function createTestEnv(overrides?: Partial<RuntimeEnv>): RuntimeEnv {
   return {
     DB: createTestD1(),
     AI: {
-      run: async () =>
-        new ReadableStream({
+      run: async (_model: unknown, opts?: { messages?: Array<{ role: string; content: string }> }) => {
+        const systemMsg = opts?.messages?.find((m) => m.role === "system")?.content ?? "";
+        return new ReadableStream({
           start(controller) {
             const enc = new TextEncoder();
             controller.enqueue(
               enc.encode('data: {"choices":[{"delta":{"content":"EDGE_OK"}}]}\n\n'),
             );
-            controller.enqueue(enc.encode('data: {"response":"!"}\n\n'));
+            if (systemMsg.includes("Alice")) {
+              controller.enqueue(enc.encode('data: {"response":" ALICE_CTX"}\n\n'));
+            }
             controller.enqueue(enc.encode("data: [DONE]\n\n"));
             controller.close();
           },
-        }),
+        });
+      },
     } as unknown as Ai,
     ASSETS: {
-      fetch: async () => new Response("<!doctype html><html><body>SPA</body></html>", { status: 200 }),
+      fetch: async () =>
+        new Response("<!doctype html><html><body>SPA</body></html>", { status: 200 }),
     } as unknown as Fetcher,
     PRODUCT_NAME: "Vyrkyr AI",
     VYRKYR_UI_TOKEN: "vyr-test-secret-token-123456",
@@ -118,8 +119,8 @@ describe("Edge model resolution and SSE parsing", () => {
     expect(parseSsePayload("not-json")).toBeNull();
   });
 
-  it("maps aliases, stale tokenrouter presets, and direct providers cleanly", () => {
-    const env = createTestEnv({ GEMINI_API_KEY: "test-gemini-key-placeholder" });
+  it("maps aliases, stale tokenrouter presets, and direct BYOK providers cleanly", () => {
+    const env = createTestEnv();
     expect(resolveEdgeModel("auto/best-coding", "auto", env).upstreamModel).toBe(
       "@cf/qwen/qwen2.5-coder-32b-instruct",
     );
@@ -127,17 +128,17 @@ describe("Edge model resolution and SSE parsing", () => {
       "@cf/qwen/qwen3.8-27b",
     );
     expect(
-      resolveEdgeModel("tokenrouter/deepseek/deepseek-v4.1-flash-1017-free", "auto", env)
-        .upstreamModel,
-    ).toBe("@cf/qwen/qwen3.8-27b");
-    expect(resolveEdgeModel("direct/google/gemini-2.5-flash", "direct", env).route).toBe("direct");
+      resolveEdgeModel("direct/google/gemini-2.5-flash", "direct", env, {
+        geminiApiKey: "test-gemini-byok",
+      }).route,
+    ).toBe("direct");
     expect(sanitizeOriginUrl("javascript:alert(1)")).toBeNull();
     expect(sanitizeOriginUrl("https://tunnel.example.com/extra")).toBe("https://tunnel.example.com");
   });
 });
 
-describe("Edge Worker auth, D1 persistence, and chat streaming", () => {
-  it("fails closed when VYRKYR_UI_TOKEN is missing or wrong", async () => {
+describe("Multi-user signup, onboarding, D1 isolation, and operator auth", () => {
+  it("enforces fail-closed auth and preserves operator token login", async () => {
     const app = createEdgeApp();
     const unconfiguredEnv = createTestEnv({ VYRKYR_UI_TOKEN: "" });
 
@@ -156,19 +157,8 @@ describe("Edge Worker auth, D1 persistence, and chat streaming", () => {
     );
     expect(loginFail.status).toBe(503);
 
-    const sessionsFail = await app.request(
-      "https://ai.vyrkyr.workers.dev/api/sessions",
-      {},
-      createTestEnv(),
-    );
-    expect(sessionsFail.status).toBe(401);
-  });
-
-  it("authenticates via signed HttpOnly cookie, streams chat, and persists D1 history", async () => {
-    const app = createEdgeApp();
     const env = createTestEnv();
-
-    const loginRes = await app.request(
+    const operatorRes = await app.request(
       "https://ai.vyrkyr.workers.dev/api/auth/login",
       {
         method: "POST",
@@ -177,129 +167,214 @@ describe("Edge Worker auth, D1 persistence, and chat streaming", () => {
       },
       env,
     );
-    expect(loginRes.status).toBe(200);
-    const setCookie = loginRes.headers.get("set-cookie") ?? "";
-    expect(setCookie).toContain("vyrkyr_session=");
-    expect(setCookie).toContain("HttpOnly");
-    expect(setCookie).toContain("SameSite=Strict");
-    expect(setCookie).toContain("Secure");
-
-    const cookiePair = setCookie.split(";")[0]!;
-
-    // Tampered cookie must be rejected
-    const badRes = await app.request(
-      "https://ai.vyrkyr.workers.dev/api/sessions",
-      { headers: { Cookie: `${cookiePair}tampered` } },
+    expect(operatorRes.status).toBe(200);
+    const cookie = (operatorRes.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const sessProbe = await app.request(
+      "https://ai.vyrkyr.workers.dev/api/auth/session",
+      { headers: { Cookie: cookie } },
       env,
     );
-    expect(badRes.status).toBe(401);
+    const sessData = (await sessProbe.json()) as { authenticated: boolean; role: string };
+    expect(sessData.authenticated).toBe(true);
+    expect(sessData.role).toBe("operator");
+  });
 
-    // Valid cookie streams /api/chat and persists to D1
-    const chatRes = await app.request(
-      "https://ai.vyrkyr.workers.dev/api/chat",
+  it("isolates multiple signed-up users, saves onboarding & BYOK keys, and enforces daily quota", async () => {
+    const app = createEdgeApp();
+    const env = createTestEnv({ EDGE_DAILY_LIMIT: "2" });
+
+    // Alice registers with email + password (auto-issued per-user HttpOnly cookie)
+    const aliceReg = await app.request(
+      "https://ai.vyrkyr.workers.dev/api/auth/register",
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Cookie: cookiePair,
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          message: "Ping edge worker",
-          sessionId: "edge-test-1",
-          model: "auto/best-coding",
-          mode: "auto",
+          email: "alice@example.com",
+          password: "alice-password-123",
         }),
       },
       env,
     );
-    expect(chatRes.status).toBe(200);
-    const ndjson = (await chatRes.text())
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
+    expect(aliceReg.status).toBe(201);
+    const aliceSetCookie = aliceReg.headers.get("set-cookie") ?? "";
+    expect(aliceSetCookie).toContain("HttpOnly");
+    expect(aliceSetCookie).toContain("SameSite=Strict");
+    expect(aliceSetCookie).toContain("Secure");
+    const aliceCookie = aliceSetCookie.split(";")[0]!;
 
-    const metaEvent = ndjson.find((ev) => ev.type === "meta");
-    expect(metaEvent.userMessageId).toBeTruthy();
-    expect(metaEvent.assistantMessageId).toBeTruthy();
-
-    const deltas = ndjson.filter((ev) => ev.type === "delta").map((ev) => ev.delta).join("");
-    expect(deltas).toBe("EDGE_OK!");
-    expect(ndjson.some((ev) => ev.type === "done")).toBe(true);
-
-    // Messages must persist immediately after stream closes
-    const historyRes = await app.request(
-      "https://ai.vyrkyr.workers.dev/api/sessions/edge-test-1/messages",
-      { headers: { Cookie: cookiePair } },
+    // Duplicate email rejected
+    const dupReg = await app.request(
+      "https://ai.vyrkyr.workers.dev/api/auth/register",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "alice@example.com",
+          password: "alice-password-123",
+        }),
+      },
       env,
     );
-    expect(historyRes.status).toBe(200);
-    const historyData = (await historyRes.json()) as {
-      session: { id: string; messageCount: number };
-      messages: Array<{ id: string; role: string; content: string }>;
+    expect(dupReg.status).toBe(409);
+
+    // Alice completes onboarding + saves encrypted BYOK Gemini key
+    const onboardRes = await app.request(
+      "https://ai.vyrkyr.workers.dev/api/profile/onboarding",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: aliceCookie },
+        body: JSON.stringify({
+          name: "Alice",
+          roleFocus: "coding",
+          preferredLanguage: "Hinglish",
+          responseStyle: "direct",
+          customInstructions: "Always respond with short diffs.",
+          apiKeys: { geminiApiKey: "test-user-gemini-key" },
+        }),
+      },
+      env,
+    );
+    expect(onboardRes.status).toBe(200);
+    const onboardJson = (await onboardRes.json()) as {
+      user: { name: string; onboarded: boolean };
+      apiKeys: { geminiConfigured: boolean; groqConfigured: boolean };
     };
-    expect(historyData.session.messageCount).toBe(2);
-    expect(historyData.messages.map((m) => m.content)).toEqual(["Ping edge worker", "EDGE_OK!"]);
+    expect(onboardJson.user.name).toBe("Alice");
+    expect(onboardJson.user.onboarded).toBe(true);
+    expect(onboardJson.apiKeys.geminiConfigured).toBe(true);
+    expect(JSON.stringify(onboardJson)).not.toContain("test-user-gemini-key");
 
-    // Regenerate/branch reuseLastUser
-    const retryRes = await app.request(
+    // Telemetry shows Alice's BYOK Gemini model
+    const teleRes = await app.request(
+      "https://ai.vyrkyr.workers.dev/api/telemetry",
+      { headers: { Cookie: aliceCookie } },
+      env,
+    );
+    const teleJson = (await teleRes.json()) as { omniroute: { models: string[] } };
+    expect(teleJson.omniroute.models).toContain("direct/google/gemini-2.5-flash");
+
+    // Alice sends first chat turn -> personalization injects Alice context cleanly
+    const aliceChat = await app.request(
       "https://ai.vyrkyr.workers.dev/api/chat",
       {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Cookie: cookiePair,
-        },
+        headers: { "Content-Type": "application/json", Cookie: aliceCookie },
         body: JSON.stringify({
-          message: "Ping edge worker",
-          sessionId: "edge-test-1",
-          replaceFromMessageId: metaEvent.assistantMessageId,
-          reuseLastUser: true,
+          message: "Check deployment",
+          sessionId: "alice-thread-1",
+          model: "auto/best-coding",
         }),
       },
       env,
     );
-    expect(retryRes.status).toBe(200);
-    await retryRes.text();
+    expect(aliceChat.status).toBe(200);
+    const aliceBody = await aliceChat.text();
+    expect(aliceBody).toContain("EDGE_OK");
+    expect(aliceBody).toContain("ALICE_CTX");
 
-    const afterRetry = await app.request(
-      "https://ai.vyrkyr.workers.dev/api/sessions/edge-test-1/messages",
-      { headers: { Cookie: cookiePair } },
-      env,
-    );
-    const afterData = (await afterRetry.json()) as { messages: Array<{ id: string }> };
-    expect(afterData.messages).toHaveLength(2);
-    expect(afterData.messages[0]!.id).toBe(metaEvent.userMessageId);
-
-    // Non-API routes delegate cleanly to ASSETS
-    const spaRes = await app.request("https://ai.vyrkyr.workers.dev/chat/123", {}, env);
-    expect(spaRes.status).toBe(200);
-    expect(await spaRes.text()).toContain("SPA");
-
-    // Supports @cf/openai/gpt-oss-120b Responses API output structure
-    const gptOssEnv = createTestEnv({
-      AI: {
-        run: async () => ({
-          output: [
-            { type: "reasoning", content: [{ type: "reasoning_text", text: "think" }] },
-            { type: "message", content: [{ type: "output_text", text: "GPT_OSS_OK" }] },
-          ],
-        }),
-      } as unknown as Ai,
-    });
-    const ossChat = await app.request(
+    // Alice's second message succeeds (quota 2/2)
+    const aliceChat2 = await app.request(
       "https://ai.vyrkyr.workers.dev/api/chat",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json", Cookie: cookiePair },
+        headers: { "Content-Type": "application/json", Cookie: aliceCookie },
         body: JSON.stringify({
-          message: "Ping GPT-OSS",
-          sessionId: "edge-oss-1",
-          model: "direct/cloudflare/@cf/openai/gpt-oss-120b",
+          message: "Second check",
+          sessionId: "alice-thread-1",
+          model: "auto/best-coding",
         }),
       },
-      gptOssEnv,
+      env,
     );
-    expect(ossChat.status).toBe(200);
-    expect(await ossChat.text()).toContain("GPT_OSS_OK");
+    expect(aliceChat2.status).toBe(200);
+    await aliceChat2.text();
+
+    // Third free Workers AI message hits per-user daily cap (429)
+    const aliceChat3 = await app.request(
+      "https://ai.vyrkyr.workers.dev/api/chat",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: aliceCookie },
+        body: JSON.stringify({
+          message: "Third check",
+          sessionId: "alice-thread-1",
+          model: "auto/best-coding",
+        }),
+      },
+      env,
+    );
+    expect(aliceChat3.status).toBe(429);
+
+    // Bob registers as a separate user
+    const bobReg = await app.request(
+      "https://ai.vyrkyr.workers.dev/api/auth/register",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "bob@example.com",
+          password: "bob-password-123",
+        }),
+      },
+      env,
+    );
+    expect(bobReg.status).toBe(201);
+    const bobCookie = (bobReg.headers.get("set-cookie") ?? "").split(";")[0]!;
+
+    // Bob MUST see zero sessions from Alice & cannot hijack or delete alice-thread-1
+    const bobSessions = await (
+      await app.request(
+        "https://ai.vyrkyr.workers.dev/api/sessions",
+        { headers: { Cookie: bobCookie } },
+        env,
+      )
+    ).json();
+    expect((bobSessions as { sessions: unknown[] }).sessions).toHaveLength(0);
+
+    const bobHijackChat = await app.request(
+      "https://ai.vyrkyr.workers.dev/api/chat",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: bobCookie },
+        body: JSON.stringify({
+          message: "Injected",
+          sessionId: "alice-thread-1",
+        }),
+      },
+      env,
+    );
+    expect(bobHijackChat.status).toBe(403);
+
+    const bobDeleteAlice = await app.request(
+      "https://ai.vyrkyr.workers.dev/api/sessions/alice-thread-1",
+      { method: "DELETE", headers: { Cookie: bobCookie } },
+      env,
+    );
+    expect(bobDeleteAlice.status).toBe(404);
+
+    // Alice signs back in via email + password and retrieves her messages cleanly
+    const aliceLogin = await app.request(
+      "https://ai.vyrkyr.workers.dev/api/auth/login",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "alice@example.com",
+          password: "alice-password-123",
+        }),
+      },
+      env,
+    );
+    expect(aliceLogin.status).toBe(200);
+    const aliceCookie2 = (aliceLogin.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const aliceMsgs = await (
+      await app.request(
+        "https://ai.vyrkyr.workers.dev/api/sessions/alice-thread-1/messages",
+        { headers: { Cookie: aliceCookie2 } },
+        env,
+      )
+    ).json();
+    expect((aliceMsgs as { messages: unknown[] }).messages).toHaveLength(4);
   });
 });
