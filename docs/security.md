@@ -9,7 +9,8 @@
 ## Authentication and headers
 
 - **Cloudflare Access:** When `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` are set, `apps/server` verifies the `Cf-Access-Jwt-Assertion` RS256 signature against Cloudflare's JWKS (`https://<team>/cdn-cgi/access/certs`), issuer, audience, and expiry.
-- **Session cookies and Bearer tokens:** `POST /api/auth/login` verifies `VYRKYR_UI_TOKEN` via SHA-256 constant-time comparison (`crypto.timingSafeEqual`) and issues an HMAC-SHA256 signed `HttpOnly; SameSite=Strict` cookie (`vyrkyr_session`) alongside direct `Authorization: Bearer` support.
+- **User accounts and sessions:** `POST /api/auth/register` hashes passwords with salted PBKDF2-SHA256 (`100,000` iterations) verified via constant-time `timingSafeEqual`. Sign-in issues a per-user HMAC-SHA256 signed `HttpOnly; SameSite=Strict` cookie (`vyrkyr_session`) alongside optional Google OAuth (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` with signed CSRF state cookie) and `Authorization: Bearer` operator access.
+- **Data isolation and quotas:** Conversation queries (`sessions`, `messages`) enforce strict `user_id` ownership checks; cross-account access attempts return `403`/`404`. Personal BYOK provider keys stored in D1 (`api_keys_enc`) are encrypted with AES-256-GCM (`enc:v1:<iv>:<ciphertext>`) and are never returned to clients. Free-tier Edge usage enforces `EDGE_DAILY_LIMIT` runs/day per user unless superseded by personal BYOK keys.
 - **HTTP headers:** Enforces strict CSP (`default-src 'self'`, `script-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
 
 ## Workspace, screen bridge, and secret handling

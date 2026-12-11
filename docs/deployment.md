@@ -21,10 +21,15 @@ cd apps/edge && npm ci
 # Create a D1 database, place its database_id in apps/edge/wrangler.jsonc, then migrate:
 npx wrangler d1 execute vyrkyr-db --remote --file=schema.sql
 
-# Set the cockpit password secret and deploy:
+# Set the signing/operator secret and deploy:
 npx wrangler secret put VYRKYR_UI_TOKEN
 npx wrangler deploy
 ```
+
+Optional Edge Worker secrets for multi-user rollouts:
+- `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (callback URI: `https://<worker>.workers.dev/api/auth/google/callback`) to enable one-click Google sign-in.
+- `INVITE_CODE` to require an invite code during account signup.
+- `EDGE_DAILY_LIMIT` (default `40`) to cap daily free-tier Workers AI requests per account.
 
 To attach a local or VPS OpenClaw + Chromium backend to your deployed Worker, expose the cockpit privately through a Cloudflare Tunnel and set the Worker's origin bridge secrets (`ORIGIN_URL` and `ORIGIN_TOKEN`).
 
