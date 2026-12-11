@@ -54,14 +54,27 @@ function lemniscatePoint(t: number, radius: number): Vec3 {
   };
 }
 
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
 /**
  * Hardware-accelerated 3D Hexagonal Infinity Core.
- * Renders a twin-strand lemniscate connected by hexagonal cross-ribs in Bone White,
- * with a live Signal Vermilion energy pulse driven by WorkerPhase.
+ * Runs smooth self-rotation continuously; pointer hover never perturbs animation.
+ * Click-and-drag rotates smoothly with angular inertia and gentle pitch settling.
  */
 export function HexInfinityCanvas({ phase }: HexInfinityCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const pointerTiltRef = useRef<{ rx: number; ry: number }>({ rx: 0.32, ry: 0 });
+  const interactionRef = useRef({
+    dragging: false,
+    pointerId: null as number | null,
+    lastX: 0,
+    lastY: 0,
+    yawOffset: 0,
+    pitchOffset: 0,
+    velYaw: 0,
+    velPitch: 0,
+  });
   const phaseRef = useRef<WorkerPhase>(phase);
   phaseRef.current = phase;
 
@@ -89,10 +102,11 @@ export function HexInfinityCanvas({ phase }: HexInfinityCanvasProps) {
     const ro = new ResizeObserver(resize);
     ro.observe(canvas);
 
+    // Pointy-top regular hexagon aligned with VyrkyrHexMark and favicon geometry
     const drawHexagon = (x: number, y: number, r: number, stroke: string, lineWidth = 1) => {
       ctx.beginPath();
       for (let i = 0; i < 6; i++) {
-        const a = (Math.PI / 3) * i;
+        const a = (Math.PI / 3) * i - Math.PI / 2;
         const px = x + r * Math.cos(a);
         const py = y + r * Math.sin(a);
         if (i === 0) ctx.moveTo(px, py);
@@ -116,10 +130,21 @@ export function HexInfinityCanvas({ phase }: HexInfinityCanvasProps) {
             ? 1.25
             : activePhase === "TAKEOVER_REQUIRED"
               ? 0.5
-              : 0.4;
+              : 0.45;
 
-      if (!reducedMotion) {
+      const drag = interactionRef.current;
+      if (!reducedMotion && !drag.dragging) {
         angle += dt * 0.55 * speedMult;
+        pulseHead = (pulseHead + dt * 0.48 * speedMult) % 1;
+        // Apply post-drag inertial glide without jumping back
+        drag.yawOffset += drag.velYaw;
+        drag.pitchOffset = clamp(drag.pitchOffset + drag.velPitch, -1.05, 1.05);
+        drag.velYaw *= 0.92;
+        drag.velPitch *= 0.92;
+        if (Math.abs(drag.velPitch) < 0.0004) {
+          drag.pitchOffset *= 0.992;
+        }
+      } else if (!reducedMotion && drag.dragging) {
         pulseHead = (pulseHead + dt * 0.48 * speedMult) % 1;
       }
 
@@ -132,13 +157,12 @@ export function HexInfinityCanvas({ phase }: HexInfinityCanvasProps) {
 
       ctx.clearRect(0, 0, w, h);
 
-      // Outer structural hexagonal constraint frame
-      drawHexagon(cx, cy, Math.min(w, h) * 0.44, "rgba(245, 245, 242, 0.14)", 1);
+      drawHexagon(cx, cy, Math.min(w, h) * 0.44, "rgba(245, 245, 242, 0.16)", 1);
       drawHexagon(cx, cy, Math.min(w, h) * 0.31, "rgba(245, 245, 242, 0.08)", 1);
 
       const segments = 54;
-      const rx = pointerTiltRef.current.rx;
-      const ry = angle + pointerTiltRef.current.ry;
+      const rx = 0.32 + drag.pitchOffset;
+      const ry = angle + drag.yawOffset;
 
       const strandA: Projected[] = [];
       const strandB: Projected[] = [];
@@ -201,7 +225,6 @@ export function HexInfinityCanvas({ phase }: HexInfinityCanvasProps) {
         ctx.lineTo(b1.sx, b1.sy);
         ctx.stroke();
 
-        // Hexagonal cross-ribs every 3 segments
         if (i % 3 === 0) {
           ctx.beginPath();
           ctx.moveTo(a0.sx, a0.sy);
@@ -240,21 +263,55 @@ export function HexInfinityCanvas({ phase }: HexInfinityCanvasProps) {
     };
   }, []);
 
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    const state = interactionRef.current;
+    state.dragging = true;
+    state.pointerId = e.pointerId;
+    state.lastX = e.clientX;
+    state.lastY = e.clientY;
+    state.velYaw = 0;
+    state.velPitch = 0;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    e.currentTarget.style.cursor = "grabbing";
+  };
+
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const nx = (e.clientX - rect.left) / Math.max(1, rect.width) - 0.5;
-    const ny = (e.clientY - rect.top) / Math.max(1, rect.height) - 0.5;
-    pointerTiltRef.current = {
-      rx: 0.32 + ny * 0.55,
-      ry: nx * 0.8,
-    };
+    const state = interactionRef.current;
+    if (!state.dragging || state.pointerId !== e.pointerId) return;
+    const dx = e.clientX - state.lastX;
+    const dy = e.clientY - state.lastY;
+    state.lastX = e.clientX;
+    state.lastY = e.clientY;
+
+    const dYaw = dx * 0.011;
+    const dPitch = dy * 0.011;
+    state.yawOffset += dYaw;
+    state.pitchOffset = clamp(state.pitchOffset + dPitch, -1.05, 1.05);
+    state.velYaw = dYaw * 0.6;
+    state.velPitch = dPitch * 0.6;
+  };
+
+  const handlePointerEnd = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const state = interactionRef.current;
+    if (state.pointerId !== e.pointerId) return;
+    state.dragging = false;
+    state.pointerId = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    e.currentTarget.style.cursor = "grab";
   };
 
   return (
     <canvas
       ref={canvasRef}
       className="core-canvas"
+      style={{ cursor: "grab", touchAction: "none" }}
+      onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerEnd}
+      onPointerCancel={handlePointerEnd}
       aria-label={`Live 3D Hexagonal Infinity Core showing worker state: ${phase}`}
     />
   );

@@ -220,10 +220,20 @@ try {
   await page.getByRole("button", { name: /Continue/i }).click();
   await page.getByRole("heading", { name: "What needs doing?" }).waitFor();
 
-  // Confirm HttpOnly cookie keeps user logged in across page reload cleanly
+  // Confirm HttpOnly cookie keeps user logged in across page reload + unified favicon & canvas click-drag
   assert.equal(await page.evaluate(() => document.cookie.includes("vyrkyr_session")), false);
+  const favHref = await page.locator('link[rel="icon"]').getAttribute("href");
+  assert.equal(favHref, "/favicon.svg");
   await page.reload({ waitUntil: "networkidle" });
   await page.getByRole("heading", { name: "What needs doing?" }).waitFor();
+
+  const core = page.locator("canvas.core-canvas");
+  const coreBox = await core.boundingBox();
+  assert.ok(coreBox && coreBox.width > 100);
+  await page.mouse.move(coreBox.x + coreBox.width * 0.3, coreBox.y + coreBox.height * 0.4);
+  await page.mouse.down();
+  await page.mouse.move(coreBox.x + coreBox.width * 0.7, coreBox.y + coreBox.height * 0.6, { steps: 6 });
+  await page.mouse.up();
 
   // 2. Execute chat turn + verify real response action buttons (Copy, Retry, Edit)
   const composer = page.getByLabel("Message Vyrkyr");

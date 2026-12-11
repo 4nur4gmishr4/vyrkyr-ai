@@ -6,14 +6,15 @@ export function VyrkyrHexMark(props: IconProps) {
   return (
     <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true" {...props}>
       <polygon
-        points="14,2 25,8.5 25,19.5 14,26 3,19.5 3,8.5"
+        points="14,2 24.4,8 24.4,20 14,26 3.6,20 3.6,8"
         stroke="#F5F5F2"
         strokeWidth="1.6"
+        strokeLinejoin="miter"
       />
       <path
-        d="M8.5 14C8.5 11.8 11.2 11.8 14 14C16.8 16.2 19.5 16.2 19.5 14C19.5 11.8 16.8 11.8 14 14C11.2 16.2 8.5 16.2 8.5 14Z"
+        d="M8 14C8 11.4 10.9 11.4 14 14C17.1 16.6 20 16.6 20 14C20 11.4 17.1 11.4 14 14C10.9 16.6 8 16.6 8 14Z"
         stroke="#FF4500"
-        strokeWidth="1.8"
+        strokeWidth="1.9"
         strokeLinejoin="round"
       />
     </svg>
