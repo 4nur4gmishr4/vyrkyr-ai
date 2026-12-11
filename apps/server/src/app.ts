@@ -8,10 +8,12 @@ import type { AppConfig } from "./config/env.ts";
 import {
   createJwksResolver,
   createSignedSessionCookieValue,
+  hashPassword,
   SESSION_COOKIE_NAME,
   verifyBearerToken,
   verifyCloudflareAccessJwt,
-  verifySignedSessionCookieValue,
+  verifyPassword,
+  verifySignedSessionCookieClaims,
   type JwksResolver,
 } from "./security/auth.ts";
 import { securityHeadersMiddleware } from "./security/headers.ts";
@@ -23,7 +25,13 @@ import {
   WorkspaceAccessError,
 } from "./security/workspaceJail.ts";
 import { streamVyrkyrRun } from "./services/agentRunner.ts";
-import { ChatStore, type StoredToolTrace } from "./services/chatStore.ts";
+import {
+  ChatStore,
+  SessionOwnershipError,
+  toPublicProfile,
+  type StoredToolTrace,
+  type UserProfile,
+} from "./services/chatStore.ts";
 import {
   captureScreenShot,
   dispatchScreenInput,
@@ -51,8 +59,30 @@ const ChatRequestSchema = z.object({
     .optional(),
 });
 
-const LoginSchema = z.object({
-  token: z.string().trim().max(512).default(""),
+const LoginSchema = z
+  .object({
+    token: z.string().trim().max(512).optional(),
+    email: z.string().trim().email().max(160).optional(),
+    password: z.string().min(1).max(128).optional(),
+  })
+  .refine(
+    (d) => (d.token !== undefined && d.token.length > 0) || Boolean(d.email && d.password),
+    "Provide operator token or email and password",
+  );
+
+const RegisterSchema = z.object({
+  email: z.string().trim().email().max(160),
+  password: z.string().min(8).max(128),
+  name: z.string().trim().max(80).optional(),
+});
+
+const ProfilePatchSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  roleFocus: z.string().trim().max(40).optional(),
+  preferredLanguage: z.string().trim().max(40).optional(),
+  responseStyle: z.string().trim().max(40).optional(),
+  customInstructions: z.string().trim().max(1200).optional(),
+  onboarded: z.boolean().optional(),
 });
 
 const SessionCreateSchema = z.object({
@@ -80,6 +110,8 @@ const MIME_BY_EXT: Record<string, string> = {
 export interface AuthResult {
   authenticated: boolean;
   mode: "cf-access" | "bearer" | "cookie" | "open";
+  userId: string;
+  role: "user" | "operator";
   email?: string;
 }
 
@@ -97,24 +129,39 @@ export async function authenticateHeaders(
         getJwks,
       });
       if (verified.valid) {
-        return { authenticated: true, mode: "cf-access", email: verified.email };
+        return {
+          authenticated: true,
+          mode: "cf-access",
+          userId: verified.email ? `cf:${verified.email.toLowerCase()}` : "operator",
+          role: "operator",
+          email: verified.email,
+        };
       }
-      return { authenticated: false, mode: "cf-access" };
+      return { authenticated: false, mode: "cf-access", userId: "", role: "user" };
     }
   }
 
   if (config.vyrkyrUiToken) {
     if (verifyBearerToken(headers.get("authorization") ?? undefined, config.vyrkyrUiToken)) {
-      return { authenticated: true, mode: "bearer" };
+      return { authenticated: true, mode: "bearer", userId: "operator", role: "operator" };
     }
-    if (verifySignedSessionCookieValue(headers.get("cookie") ?? undefined, config.vyrkyrUiToken)) {
-      return { authenticated: true, mode: "cookie" };
+    const claims = verifySignedSessionCookieClaims(
+      headers.get("cookie") ?? undefined,
+      config.vyrkyrUiToken,
+    );
+    if (claims.valid) {
+      return {
+        authenticated: true,
+        mode: "cookie",
+        userId: claims.userId,
+        role: claims.role,
+      };
     }
-    return { authenticated: false, mode: "bearer" };
+    return { authenticated: false, mode: "bearer", userId: "", role: "user" };
   }
 
   // Only allow unauthenticated access when explicitly running without CF Access or UI token on localhost
-  return { authenticated: true, mode: "open" };
+  return { authenticated: true, mode: "open", userId: "operator", role: "operator" };
 }
 
 function isHttpsRequest(headers: Headers, reqUrl: string): boolean {
@@ -149,7 +196,24 @@ export function createVyrkyrApp(opts: {
     windowMs: config.rateLimitWindowMs,
   });
 
-  const app = new Hono();
+  const operatorProfile = (email?: string | null): UserProfile => ({
+    id: "operator",
+    email: email ?? "operator@local",
+    name: "Operator",
+    roleFocus: "engineering",
+    preferredLanguage: "English",
+    responseStyle: "direct",
+    customInstructions: "",
+    onboarded: true,
+  });
+
+  const app = new Hono<{ Variables: { auth: AuthResult } }>();
+  app.onError((err, c) => {
+    if (err instanceof SessionOwnershipError) {
+      return c.json({ error: err.message }, 403);
+    }
+    return c.json({ error: redactSecrets(String(err)) }, 500);
+  });
   app.use("*", securityHeadersMiddleware());
 
   // Lightweight rate-limiting for all API routes
@@ -176,14 +240,76 @@ export function createVyrkyrApp(opts: {
   // Auth probe used by the frontend gate
   app.get("/api/auth/session", async (c) => {
     const auth = await authenticateHeaders(c.req.raw.headers, config, getJwks);
+    let user: UserProfile | null = null;
+    if (auth.authenticated) {
+      if (auth.role === "operator") {
+        user = operatorProfile(auth.email);
+      } else {
+        const rec = chatStore.getUserById(auth.userId);
+        if (rec) user = toPublicProfile(rec);
+      }
+    }
+    const effectiveAuth = auth.authenticated && (auth.role === "operator" || user !== null);
     return c.json({
-      authenticated: auth.authenticated,
-      mode: auth.mode,
-      email: auth.email ?? null,
+      authenticated: effectiveAuth,
+      mode: effectiveAuth ? auth.mode : "bearer",
+      role: effectiveAuth ? auth.role : null,
+      email: user?.email ?? auth.email ?? null,
+      googleAuthEnabled: false,
+      inviteRequired: false,
+      user,
+      apiKeys: {
+        geminiConfigured: Boolean(config.geminiApiKey),
+        groqConfigured: Boolean(config.groqApiKey),
+        cerebrasConfigured: Boolean(config.cerebrasApiKey),
+      },
+      usage: { usedToday: 0, dailyLimit: 1000 },
     });
   });
 
-  // Exchanges the operator access token for an HttpOnly SameSite=Strict signed session cookie
+  app.post("/api/auth/register", async (c) => {
+    let rawJson: unknown = {};
+    try {
+      rawJson = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON payload" }, 400);
+    }
+    const parsed = RegisterSchema.safeParse(rawJson);
+    if (!parsed.success) {
+      return c.json({ error: "Valid email and password (8+ chars) required" }, 400);
+    }
+    const email = parsed.data.email.toLowerCase();
+    if (chatStore.getUserByEmail(email)) {
+      return c.json({ error: "An account already exists with this email" }, 409);
+    }
+    const user = chatStore.createUser({
+      email,
+      passwordHash: hashPassword(parsed.data.password),
+      name: parsed.data.name,
+    });
+    if (config.vyrkyrUiToken) {
+      const cookieVal = createSignedSessionCookieValue(config.vyrkyrUiToken, {
+        userId: user.id,
+        role: "user",
+      });
+      const secureAttr = isHttpsRequest(c.req.raw.headers, c.req.url) ? "; Secure" : "";
+      c.header(
+        "Set-Cookie",
+        `${SESSION_COOKIE_NAME}=${encodeURIComponent(cookieVal)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000${secureAttr}`,
+      );
+    }
+    return c.json(
+      {
+        authenticated: true,
+        mode: "cookie",
+        role: "user",
+        user: toPublicProfile(user),
+      },
+      201,
+    );
+  });
+
+  // Exchanges email/password or operator access token for an HttpOnly SameSite=Strict signed session cookie
   app.post("/api/auth/login", async (c) => {
     let rawJson: unknown = {};
     try {
@@ -191,24 +317,45 @@ export function createVyrkyrApp(opts: {
     } catch {
       return c.json({ error: "Invalid JSON payload" }, 400);
     }
+    if (!config.vyrkyrUiToken) {
+      return c.json({ authenticated: true, mode: "open", role: "operator", user: operatorProfile() });
+    }
     const parsed = LoginSchema.safeParse(rawJson);
     if (!parsed.success) {
-      return c.json({ error: "Invalid login payload" }, 400);
+      return c.json({ error: "Invalid login payload" }, 401);
     }
-    if (!config.vyrkyrUiToken) {
-      return c.json({ authenticated: true, mode: "open" });
+
+    if (parsed.data.token) {
+      const ok = verifyBearerToken(`Bearer ${parsed.data.token}`, config.vyrkyrUiToken);
+      if (!ok) {
+        return c.json({ error: "Invalid access token" }, 401);
+      }
+      const cookieVal = createSignedSessionCookieValue(config.vyrkyrUiToken, {
+        userId: "operator",
+        role: "operator",
+      });
+      const secureAttr = isHttpsRequest(c.req.raw.headers, c.req.url) ? "; Secure" : "";
+      c.header(
+        "Set-Cookie",
+        `${SESSION_COOKIE_NAME}=${encodeURIComponent(cookieVal)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000${secureAttr}`,
+      );
+      return c.json({ authenticated: true, mode: "cookie", role: "operator", user: operatorProfile() });
     }
-    const ok = verifyBearerToken(`Bearer ${parsed.data.token}`, config.vyrkyrUiToken);
-    if (!ok) {
-      return c.json({ error: "Invalid access token" }, 401);
+
+    const user = chatStore.getUserByEmail(parsed.data.email!);
+    if (!user || !verifyPassword(parsed.data.password!, user.passwordHash)) {
+      return c.json({ error: "Invalid email or password" }, 401);
     }
-    const cookieVal = createSignedSessionCookieValue(config.vyrkyrUiToken);
+    const cookieVal = createSignedSessionCookieValue(config.vyrkyrUiToken, {
+      userId: user.id,
+      role: "user",
+    });
     const secureAttr = isHttpsRequest(c.req.raw.headers, c.req.url) ? "; Secure" : "";
     c.header(
       "Set-Cookie",
       `${SESSION_COOKIE_NAME}=${encodeURIComponent(cookieVal)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000${secureAttr}`,
     );
-    return c.json({ authenticated: true, mode: "cookie" });
+    return c.json({ authenticated: true, mode: "cookie", role: "user", user: toPublicProfile(user) });
   });
 
   app.post("/api/auth/logout", (c) => {
@@ -225,6 +372,7 @@ export function createVyrkyrApp(opts: {
     if (
       c.req.path === "/api/health" ||
       c.req.path === "/api/auth/session" ||
+      c.req.path === "/api/auth/register" ||
       c.req.path === "/api/auth/login" ||
       c.req.path === "/api/auth/logout"
     ) {
@@ -234,8 +382,49 @@ export function createVyrkyrApp(opts: {
     if (!auth.authenticated) {
       return c.json({ error: "Unauthorized" }, 401);
     }
+    if (auth.role === "user" && !chatStore.getUserById(auth.userId)) {
+      return c.json({ error: "Unauthorized" }, 401);
+    }
+    c.set("auth", auth);
     await next();
   });
+
+  const handleProfileSave = async (c: {
+    req: { json: () => Promise<unknown> };
+    get: (k: "auth") => AuthResult;
+    json: (d: unknown, s?: number) => Response;
+  }) => {
+    const auth = c.get("auth");
+    if (auth.role === "operator") {
+      return c.json({ user: operatorProfile(auth.email) });
+    }
+    let rawJson: unknown = {};
+    try {
+      rawJson = await c.req.json();
+    } catch {
+      return c.json({ error: "Invalid JSON payload" }, 400);
+    }
+    const parsed = ProfilePatchSchema.safeParse(rawJson);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid profile payload" }, 400);
+    }
+    const updated = chatStore.updateUserProfile(auth.userId, {
+      ...parsed.data,
+      onboarded: parsed.data.onboarded ?? true,
+    });
+    if (!updated) return c.json({ error: "User not found" }, 404);
+    return c.json({ user: toPublicProfile(updated) });
+  };
+
+  app.get("/api/profile", (c) => {
+    const auth = c.get("auth");
+    if (auth.role === "operator") return c.json({ user: operatorProfile(auth.email) });
+    const rec = chatStore.getUserById(auth.userId);
+    if (!rec) return c.json({ error: "User not found" }, 404);
+    return c.json({ user: toPublicProfile(rec) });
+  });
+  app.patch("/api/profile", (c) => handleProfileSave(c as never));
+  app.post("/api/profile/onboarding", (c) => handleProfileSave(c as never));
 
   app.get("/api/telemetry", async (c) => {
     const snapshot = await telemetry.getSnapshot();
@@ -244,10 +433,12 @@ export function createVyrkyrApp(opts: {
 
   // Persistent conversation & message history endpoints
   app.get("/api/sessions", (c) => {
-    return c.json({ sessions: chatStore.listSessions() });
+    const auth = c.get("auth");
+    return c.json({ sessions: chatStore.listSessions(auth.userId) });
   });
 
   app.post("/api/sessions", async (c) => {
+    const auth = c.get("auth");
     let rawJson: unknown = {};
     try {
       rawJson = await c.req.json();
@@ -258,11 +449,12 @@ export function createVyrkyrApp(opts: {
     if (!parsed.success) {
       return c.json({ error: "Invalid session payload" }, 400);
     }
-    const session = chatStore.createSession(parsed.data.title, parsed.data.id);
+    const session = chatStore.createSession(parsed.data.title, parsed.data.id, auth.userId);
     return c.json({ session }, 201);
   });
 
   app.patch("/api/sessions/:id", async (c) => {
+    const auth = c.get("auth");
     let rawJson: unknown = {};
     try {
       rawJson = await c.req.json();
@@ -273,32 +465,35 @@ export function createVyrkyrApp(opts: {
     if (!parsed.success) {
       return c.json({ error: "Invalid session title" }, 400);
     }
-    const session = chatStore.renameSession(c.req.param("id"), parsed.data.title);
+    const session = chatStore.renameSession(c.req.param("id"), parsed.data.title, auth.userId);
     if (!session) return c.json({ error: "Session not found" }, 404);
     return c.json({ session });
   });
 
   app.delete("/api/sessions/:id", (c) => {
-    const deleted = chatStore.deleteSession(c.req.param("id"));
+    const auth = c.get("auth");
+    const deleted = chatStore.deleteSession(c.req.param("id"), auth.userId);
     if (!deleted) return c.json({ error: "Session not found" }, 404);
     return c.json({ ok: true });
   });
 
   app.get("/api/sessions/:id/messages", (c) => {
+    const auth = c.get("auth");
     const sessionId = c.req.param("id");
-    const session = chatStore.getSession(sessionId);
-    const messages = chatStore.getMessages(sessionId);
+    const session = chatStore.getSession(sessionId, auth.userId);
+    const messages = chatStore.getMessages(sessionId, auth.userId);
     return c.json({ session, messages });
   });
 
   app.delete("/api/sessions/:id/messages", (c) => {
+    const auth = c.get("auth");
     const sessionId = c.req.param("id");
     const fromMessageId = c.req.query("fromMessageId") ?? "";
     if (!fromMessageId) {
       return c.json({ error: "Missing fromMessageId query parameter" }, 400);
     }
     const inclusive = c.req.query("inclusive") !== "false";
-    const deleted = chatStore.truncateFromMessage(sessionId, fromMessageId, inclusive);
+    const deleted = chatStore.truncateFromMessage(sessionId, fromMessageId, inclusive, auth.userId);
     return c.json({ ok: true, deleted });
   });
 
@@ -367,6 +562,7 @@ export function createVyrkyrApp(opts: {
   });
 
   app.post("/api/chat", async (c) => {
+    const auth = c.get("auth");
     let rawJson: unknown;
     try {
       rawJson = await c.req.json();
@@ -380,12 +576,12 @@ export function createVyrkyrApp(opts: {
     }
 
     const { sessionId, replaceFromMessageId, reuseLastUser } = parsed.data;
-    chatStore.ensureSession(sessionId);
+    chatStore.ensureSession(sessionId, "New conversation", auth.userId);
     if (replaceFromMessageId) {
-      chatStore.truncateFromMessage(sessionId, replaceFromMessageId, true);
+      chatStore.truncateFromMessage(sessionId, replaceFromMessageId, true, auth.userId);
     }
 
-    const storedBefore = chatStore.getMessages(sessionId);
+    const storedBefore = chatStore.getMessages(sessionId, auth.userId);
     let userMessageId = "";
     let historyTurns = parsed.data.history;
 
@@ -404,10 +600,14 @@ export function createVyrkyrApp(opts: {
     }
 
     if (!userMessageId) {
-      const savedUser = chatStore.appendMessage(sessionId, {
-        role: "user",
-        content: parsed.data.message,
-      });
+      const savedUser = chatStore.appendMessage(
+        sessionId,
+        {
+          role: "user",
+          content: parsed.data.message,
+        },
+        auth.userId,
+      );
       userMessageId = savedUser.id;
       if (!historyTurns) {
         historyTurns = storedBefore.slice(-12).map((m) => ({
@@ -477,18 +677,22 @@ export function createVyrkyrApp(opts: {
         }
       } finally {
         if (accContent || errorMsg) {
-          chatStore.appendMessage(sessionId, {
-            id: assistantMessageId,
-            role: "assistant",
-            content: accContent,
-            route,
-            model,
-            latencyMs,
-            tokens: usage,
-            tools: tools.length > 0 ? tools : undefined,
-            takeoverRequired,
-            error: errorMsg,
-          });
+          chatStore.appendMessage(
+            sessionId,
+            {
+              id: assistantMessageId,
+              role: "assistant",
+              content: accContent,
+              route,
+              model,
+              latencyMs,
+              tokens: usage,
+              tools: tools.length > 0 ? tools : undefined,
+              takeoverRequired,
+              error: errorMsg,
+            },
+            auth.userId,
+          );
         }
       }
     });

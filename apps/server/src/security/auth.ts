@@ -55,14 +55,49 @@ export function parseCookieValue(cookieHeader: string | undefined, name: string)
   return undefined;
 }
 
-/** Issues an HMAC-SHA256 signed HttpOnly cookie token derived from the operator secret. */
+/** Derives a salted PBKDF2-SHA256 password hash matching the Edge runtime format. */
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16);
+  const derived = crypto.pbkdf2Sync(password, salt, 100_000, 32, "sha256");
+  return `pbkdf2_sha256$100000$${salt.toString("base64url")}$${derived.toString("base64url")}`;
+}
+
+/** Verifies a plaintext password against a stored PBKDF2-SHA256 hash in constant time. */
+export function verifyPassword(password: string, storedHash: string | null): boolean {
+  if (!storedHash || !password) return false;
+  const parts = storedHash.split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2_sha256") return false;
+  const iterations = Number.parseInt(parts[1]!, 10);
+  if (!Number.isFinite(iterations) || iterations < 10_000 || iterations > 100_000) return false;
+  let salt: Buffer;
+  let expected: Buffer;
+  try {
+    salt = Buffer.from(parts[2]!, "base64url");
+    expected = Buffer.from(parts[3]!, "base64url");
+  } catch {
+    return false;
+  }
+  if (salt.length < 8 || expected.length === 0) return false;
+  const actual = crypto.pbkdf2Sync(password, salt, iterations, expected.length, "sha256");
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
+/** Issues an HMAC-SHA256 signed HttpOnly cookie token scoped to operator or a signed-up user. */
 export function createSignedSessionCookieValue(
   expectedSecret: string,
-  opts?: { ttlSeconds?: number; nowSeconds?: number },
+  opts?: {
+    userId?: string;
+    role?: "user" | "operator";
+    ttlSeconds?: number;
+    nowSeconds?: number;
+  },
 ): string {
   const now = opts?.nowSeconds ?? Math.floor(Date.now() / 1000);
   const exp = now + (opts?.ttlSeconds ?? 30 * 24 * 60 * 60);
-  const payload = Buffer.from(JSON.stringify({ v: 1, iat: now, exp })).toString("base64url");
+  const claims = opts?.userId
+    ? { v: 2, uid: opts.userId, role: opts.role ?? "user", iat: now, exp }
+    : { v: 1, iat: now, exp };
+  const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
   const sig = crypto
     .createHmac("sha256", deriveCookieHmacKey(expectedSecret))
     .update(payload)
@@ -70,20 +105,20 @@ export function createSignedSessionCookieValue(
   return `${payload}.${sig}`;
 }
 
-/** Verifies an HttpOnly signed session cookie value in constant time without storing raw secret. */
-export function verifySignedSessionCookieValue(
+/** Verifies an HttpOnly signed session cookie and returns scoped user claims. */
+export function verifySignedSessionCookieClaims(
   cookieHeader: string | undefined,
   expectedSecret: string,
   nowSeconds = Math.floor(Date.now() / 1000),
-): boolean {
-  if (!cookieHeader || !expectedSecret) return false;
+): { valid: boolean; userId: string; role: "user" | "operator" } {
+  if (!cookieHeader || !expectedSecret) return { valid: false, userId: "", role: "user" };
   const raw = parseCookieValue(cookieHeader, SESSION_COOKIE_NAME);
-  if (!raw) return false;
+  if (!raw) return { valid: false, userId: "", role: "user" };
   const dot = raw.indexOf(".");
-  if (dot <= 0) return false;
+  if (dot <= 0) return { valid: false, userId: "", role: "user" };
   const payloadB64 = raw.slice(0, dot);
   const sigB64 = raw.slice(dot + 1);
-  if (!payloadB64 || !sigB64) return false;
+  if (!payloadB64 || !sigB64) return { valid: false, userId: "", role: "user" };
 
   const expectedSig = crypto
     .createHmac("sha256", deriveCookieHmacKey(expectedSecret))
@@ -93,21 +128,45 @@ export function verifySignedSessionCookieValue(
   try {
     actualSig = Buffer.from(sigB64, "base64url");
   } catch {
-    return false;
+    return { valid: false, userId: "", role: "user" };
   }
   if (actualSig.length !== expectedSig.length || !crypto.timingSafeEqual(actualSig, expectedSig)) {
-    return false;
+    return { valid: false, userId: "", role: "user" };
   }
 
   try {
     const parsed = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as {
       v?: number;
+      uid?: string;
+      role?: string;
       exp?: number;
     };
-    return parsed.v === 1 && typeof parsed.exp === "number" && parsed.exp > nowSeconds;
+    if (typeof parsed.exp !== "number" || parsed.exp <= nowSeconds) {
+      return { valid: false, userId: "", role: "user" };
+    }
+    if (parsed.v === 1) {
+      return { valid: true, userId: "operator", role: "operator" };
+    }
+    if (parsed.v === 2 && typeof parsed.uid === "string" && parsed.uid.length > 0) {
+      return {
+        valid: true,
+        userId: parsed.uid,
+        role: parsed.role === "operator" ? "operator" : "user",
+      };
+    }
+    return { valid: false, userId: "", role: "user" };
   } catch {
-    return false;
+    return { valid: false, userId: "", role: "user" };
   }
+}
+
+/** Verifies an HttpOnly signed session cookie value in constant time without storing raw secret. */
+export function verifySignedSessionCookieValue(
+  cookieHeader: string | undefined,
+  expectedSecret: string,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): boolean {
+  return verifySignedSessionCookieClaims(cookieHeader, expectedSecret, nowSeconds).valid;
 }
 
 /** Constant-time bearer comparison hashed to fixed 32-byte SHA-256 digests. */

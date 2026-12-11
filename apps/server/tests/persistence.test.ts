@@ -207,4 +207,67 @@ describe("Chat persistence & HttpOnly signed session cookies", () => {
     inst2.chatStore.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   });
+
+  it("isolates multiple registered users, verifies passwords, and saves onboarding profiles", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "vyrkyr-users-"));
+    const cfg = makeTestConfig(tmp);
+    const { app, chatStore } = createVyrkyrApp({ config: cfg });
+
+    const regA = await app.request("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "usera@example.com", password: "password-alpha-1" }),
+    });
+    assert.equal(regA.status, 201);
+    const cookieA = (regA.headers.get("set-cookie") ?? "").split(";")[0]!;
+
+    const regB = await app.request("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "userb@example.com", password: "password-beta-2" }),
+    });
+    assert.equal(regB.status, 201);
+    const cookieB = (regB.headers.get("set-cookie") ?? "").split(";")[0]!;
+
+    // User A completes onboarding
+    const onboardA = await app.request("/api/profile/onboarding", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookieA },
+      body: JSON.stringify({ name: "Anurag", roleFocus: "coding", preferredLanguage: "Hinglish" }),
+    });
+    assert.equal(onboardA.status, 200);
+    const onboardJson = (await onboardA.json()) as { user: { name: string; onboarded: boolean } };
+    assert.equal(onboardJson.user.name, "Anurag");
+    assert.equal(onboardJson.user.onboarded, true);
+
+    // User A creates a session; User B cannot list or delete it
+    const sessA = await app.request("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookieA },
+      body: JSON.stringify({ id: "user-a-private", title: "Private Thread" }),
+    });
+    assert.equal(sessA.status, 201);
+
+    const listB = await (
+      await app.request("/api/sessions", { headers: { Cookie: cookieB } })
+    ).json();
+    assert.equal((listB as { sessions: unknown[] }).sessions.length, 0);
+
+    const delB = await app.request("/api/sessions/user-a-private", {
+      method: "DELETE",
+      headers: { Cookie: cookieB },
+    });
+    assert.equal(delB.status, 404);
+
+    // User A signs in with email + password cleanly
+    const loginA = await app.request("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "usera@example.com", password: "password-alpha-1" }),
+    });
+    assert.equal(loginA.status, 200);
+
+    chatStore.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
 });

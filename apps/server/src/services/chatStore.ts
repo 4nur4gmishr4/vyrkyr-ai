@@ -68,7 +68,51 @@ export function deriveSessionTitle(message: string): string {
   return compact.length > 56 ? `${compact.slice(0, 53)}...` : compact;
 }
 
-/** Persistent SQLite store for Vyrkyr conversations and turns (zero native addons via node:sqlite). */
+export interface UserRecord {
+  id: string;
+  email: string;
+  passwordHash: string | null;
+  name: string;
+  roleFocus: string;
+  preferredLanguage: string;
+  responseStyle: string;
+  customInstructions: string;
+  onboarded: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  name: string;
+  roleFocus: string;
+  preferredLanguage: string;
+  responseStyle: string;
+  customInstructions: string;
+  onboarded: boolean;
+}
+
+export class SessionOwnershipError extends Error {
+  constructor() {
+    super("Session belongs to another account");
+  }
+}
+
+export function toPublicProfile(user: UserRecord): UserProfile {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    roleFocus: user.roleFocus,
+    preferredLanguage: user.preferredLanguage,
+    responseStyle: user.responseStyle,
+    customInstructions: user.customInstructions,
+    onboarded: user.onboarded,
+  };
+}
+
+/** Persistent SQLite store for Vyrkyr users, conversations, and turns (zero native addons via node:sqlite). */
 export class ChatStore {
   private readonly db: DatabaseSync;
 
@@ -79,8 +123,22 @@ export class ChatStore {
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        password_hash TEXT,
+        name TEXT NOT NULL DEFAULT '',
+        role_focus TEXT NOT NULL DEFAULT 'general',
+        preferred_language TEXT NOT NULL DEFAULT 'English',
+        response_style TEXT NOT NULL DEFAULT 'direct',
+        custom_instructions TEXT NOT NULL DEFAULT '',
+        onboarded INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL DEFAULT 'operator',
         title TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -103,13 +161,104 @@ export class ChatStore {
       CREATE INDEX IF NOT EXISTS idx_messages_session_seq ON messages(session_id, seq);
       CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
     `);
+    const cols = this.db.prepare("PRAGMA table_info(sessions)").all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === "user_id")) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT 'operator'");
+    }
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_sessions_user_updated ON sessions(user_id, updated_at DESC);",
+    );
   }
 
   close(): void {
     this.db.close();
   }
 
-  listSessions(): ChatSessionSummary[] {
+  getUserByEmail(email: string): UserRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM users WHERE email = ?")
+      .get(email.trim().toLowerCase()) as Record<string, unknown> | undefined;
+    return row ? this.mapUser(row) : null;
+  }
+
+  getUserById(userId: string): UserRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM users WHERE id = ?")
+      .get(userId) as Record<string, unknown> | undefined;
+    return row ? this.mapUser(row) : null;
+  }
+
+  private mapUser(row: Record<string, unknown>): UserRecord {
+    return {
+      id: String(row.id),
+      email: String(row.email),
+      passwordHash: typeof row.password_hash === "string" ? row.password_hash : null,
+      name: String(row.name ?? ""),
+      roleFocus: String(row.role_focus ?? "general"),
+      preferredLanguage: String(row.preferred_language ?? "English"),
+      responseStyle: String(row.response_style ?? "direct"),
+      customInstructions: String(row.custom_instructions ?? ""),
+      onboarded: Number(row.onboarded ?? 0) === 1,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  createUser(input: { email: string; passwordHash: string | null; name?: string }): UserRecord {
+    const id = `usr-${crypto.randomUUID().slice(0, 12)}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO users (
+           id, email, password_hash, name, role_focus, preferred_language,
+           response_style, custom_instructions, onboarded, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, 'general', 'English', 'direct', '', 0, ?, ?)`,
+      )
+      .run(id, input.email.trim().toLowerCase(), input.passwordHash, input.name?.trim() ?? "", now, now);
+    const created = this.getUserById(id);
+    if (!created) throw new Error("Failed reading created user");
+    return created;
+  }
+
+  updateUserProfile(
+    userId: string,
+    patch: {
+      name?: string;
+      roleFocus?: string;
+      preferredLanguage?: string;
+      responseStyle?: string;
+      customInstructions?: string;
+      onboarded?: boolean;
+    },
+  ): UserRecord | null {
+    const existing = this.getUserById(userId);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE users SET name = ?, role_focus = ?, preferred_language = ?, response_style = ?,
+         custom_instructions = ?, onboarded = ?, updated_at = ? WHERE id = ?`,
+      )
+      .run(
+        patch.name !== undefined ? patch.name.trim().slice(0, 80) : existing.name,
+        patch.roleFocus !== undefined ? patch.roleFocus.trim().slice(0, 40) : existing.roleFocus,
+        patch.preferredLanguage !== undefined
+          ? patch.preferredLanguage.trim().slice(0, 40)
+          : existing.preferredLanguage,
+        patch.responseStyle !== undefined
+          ? patch.responseStyle.trim().slice(0, 40)
+          : existing.responseStyle,
+        patch.customInstructions !== undefined
+          ? patch.customInstructions.trim().slice(0, 1200)
+          : existing.customInstructions,
+        patch.onboarded !== undefined ? (patch.onboarded ? 1 : 0) : existing.onboarded ? 1 : 0,
+        now,
+        userId,
+      );
+    return this.getUserById(userId);
+  }
+
+  listSessions(userId = "operator"): ChatSessionSummary[] {
     const rows = this.db
       .prepare(
         `
@@ -125,12 +274,13 @@ export class ChatStore {
           ) AS last_content
         FROM sessions s
         LEFT JOIN messages m ON m.session_id = s.id
+        WHERE s.user_id = ?
         GROUP BY s.id
         ORDER BY s.updated_at DESC
         LIMIT 100
       `,
       )
-      .all() as Array<{
+      .all(userId) as Array<{
       id: string;
       title: string;
       created_at: string;
@@ -149,7 +299,7 @@ export class ChatStore {
     }));
   }
 
-  getSession(sessionId: string): ChatSessionSummary | null {
+  getSession(sessionId: string, userId = "operator"): ChatSessionSummary | null {
     const row = this.db
       .prepare(
         `
@@ -165,11 +315,11 @@ export class ChatStore {
           ) AS last_content
         FROM sessions s
         LEFT JOIN messages m ON m.session_id = s.id
-        WHERE s.id = ?
+        WHERE s.id = ? AND s.user_id = ?
         GROUP BY s.id
       `,
       )
-      .get(sessionId) as
+      .get(sessionId, userId) as
       | {
           id: string;
           title: string;
@@ -191,14 +341,29 @@ export class ChatStore {
     };
   }
 
-  ensureSession(sessionId: string, title = "New conversation"): ChatSessionSummary {
-    const existing = this.getSession(sessionId);
-    if (existing) return existing;
+  ensureSession(
+    sessionId: string,
+    title = "New conversation",
+    userId = "operator",
+  ): ChatSessionSummary {
+    const owner = this.db
+      .prepare("SELECT user_id FROM sessions WHERE id = ?")
+      .get(sessionId) as { user_id?: string } | undefined;
+    if (owner) {
+      if (owner.user_id && owner.user_id !== userId) {
+        throw new SessionOwnershipError();
+      }
+      const existing = this.getSession(sessionId, userId);
+      if (existing) return existing;
+    }
+
     const now = new Date().toISOString();
     const safeTitle = title.trim().slice(0, 80) || "New conversation";
     this.db
-      .prepare("INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)")
-      .run(sessionId, safeTitle, now, now);
+      .prepare(
+        "INSERT INTO sessions (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(sessionId, userId, safeTitle, now, now);
     return {
       id: sessionId,
       title: safeTitle,
@@ -209,28 +374,35 @@ export class ChatStore {
     };
   }
 
-  createSession(title = "New conversation", id?: string): ChatSessionSummary {
+  createSession(
+    title = "New conversation",
+    id?: string,
+    userId = "operator",
+  ): ChatSessionSummary {
     const sessionId = (id?.trim() || `chat-${crypto.randomUUID().slice(0, 12)}`).slice(0, 128);
-    return this.ensureSession(sessionId, title);
+    return this.ensureSession(sessionId, title, userId);
   }
 
-  renameSession(sessionId: string, title: string): ChatSessionSummary | null {
+  renameSession(sessionId: string, title: string, userId = "operator"): ChatSessionSummary | null {
     const clean = title.replace(/\s+/g, " ").trim().slice(0, 80);
-    if (!clean) return this.getSession(sessionId);
+    if (!clean) return this.getSession(sessionId, userId);
     const now = new Date().toISOString();
     const info = this.db
-      .prepare("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?")
-      .run(clean, now, sessionId);
+      .prepare("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ? AND user_id = ?")
+      .run(clean, now, sessionId, userId);
     if (info.changes === 0) return null;
-    return this.getSession(sessionId);
+    return this.getSession(sessionId, userId);
   }
 
-  deleteSession(sessionId: string): boolean {
-    const info = this.db.prepare("DELETE FROM sessions WHERE id = ?").run(sessionId);
+  deleteSession(sessionId: string, userId = "operator"): boolean {
+    const info = this.db
+      .prepare("DELETE FROM sessions WHERE id = ? AND user_id = ?")
+      .run(sessionId, userId);
     return Number(info.changes) > 0;
   }
 
-  getMessages(sessionId: string): StoredMessage[] {
+  getMessages(sessionId: string, userId = "operator"): StoredMessage[] {
+    if (!this.getSession(sessionId, userId)) return [];
     const rows = this.db
       .prepare(
         `
@@ -274,8 +446,12 @@ export class ChatStore {
     }));
   }
 
-  appendMessage(sessionId: string, input: AppendMessageInput): StoredMessage {
-    this.ensureSession(sessionId);
+  appendMessage(
+    sessionId: string,
+    input: AppendMessageInput,
+    userId = "operator",
+  ): StoredMessage {
+    this.ensureSession(sessionId, "New conversation", userId);
     const now = new Date().toISOString();
     const id = input.id?.trim() || crypto.randomUUID();
 
@@ -350,7 +526,13 @@ export class ChatStore {
   }
 
   /** Deletes messages from `fromMessageId` onward (inclusive by default) for Edit/Regenerate flows. */
-  truncateFromMessage(sessionId: string, fromMessageId: string, inclusive = true): number {
+  truncateFromMessage(
+    sessionId: string,
+    fromMessageId: string,
+    inclusive = true,
+    userId = "operator",
+  ): number {
+    if (!this.getSession(sessionId, userId)) return 0;
     const target = this.db
       .prepare("SELECT seq FROM messages WHERE id = ? AND session_id = ?")
       .get(fromMessageId, sessionId) as { seq: number } | undefined;
